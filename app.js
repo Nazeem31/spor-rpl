@@ -1,0 +1,1008 @@
+/* ==========================================
+   MAIN APPLICATION LOGIC & CONTROLLER (SPOR)
+   TERINTEGRASI DATABASE SUPABASE (D1 - D5)
+   ========================================== */
+
+const SUPABASE_URL = 'https://wfcoelxfynjpdiphazmb.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_6HeL49jQ60P9bBmUq3wK-g_OIRvPFCm';
+const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+let currentLoggedInUser = null;
+let currentCustomerNav = 'beranda';
+let currentServiceType = 'Antar';
+let currentCart = [];
+let selectedPromo = null;
+let authMode = 'login';
+
+// State Cache dari Database Supabase
+let cacheMenus = [];
+let cachePromos = [];
+let cacheOrders = [];
+
+/* ==========================================
+   SINKRONISASI DATA SUPABASE (D1 - D5)
+   ========================================== */
+async function seedInitialDataIfEmpty() {
+    // 1. Cek & Seed D2 Menu + D5 Stok jika kosong
+    const { data: existingMenus } = await supabaseClient.from('d2_menu').select('id_menu').limit(1);
+    if ((!existingMenus || existingMenus.length === 0) && typeof INITIAL_MENUS !== 'undefined') {
+        const menuRows = INITIAL_MENUS.map(m => ({
+            id_menu: m.id,
+            nama_menu: m.nama,
+            kategori: m.kategori || 'Makanan Utama',
+            deskripsi: m.deskripsi || '',
+            harga_menu: m.harga,
+            tersedia: m.tersedia !== false && (m.stok || 0) > 0,
+            favorit: Boolean(m.favorit),
+            img: m.img || ''
+        }));
+        await supabaseClient.from('d2_menu').upsert(menuRows);
+
+        const stokRows = INITIAL_MENUS.map(m => ({
+            id_menu: m.id,
+            jumlah_stok: m.stok || 0
+        }));
+        await supabaseClient.from('d5_stok').upsert(stokRows);
+    }
+
+    // 2. Cek & Seed D2 Promo jika kosong
+    const { data: existingPromos } = await supabaseClient.from('d2_promo').select('kode_promo').limit(1);
+    if ((!existingPromos || existingPromos.length === 0) && typeof INITIAL_PROMOS !== 'undefined') {
+        const promoRows = INITIAL_PROMOS.map(p => ({
+            kode_promo: p.kode,
+            nama_promo: p.kode,
+            jenis_diskon: p.tipe || 'Nominal',
+            nilai_diskon: p.nilai,
+            min_belanja: p.minBelanja || 0,
+            aktif: p.status !== 'Nonaktif'
+        }));
+        await supabaseClient.from('d2_promo').upsert(promoRows);
+    }
+}
+
+async function fetchAllSupabaseData() {
+    const [menuRes, stokRes, promoRes, orderRes] = await Promise.all([
+        supabaseClient.from('d2_menu').select('*').order('id_menu', { ascending: true }),
+        supabaseClient.from('d5_stok').select('*'),
+        supabaseClient.from('d2_promo').select('*'),
+        supabaseClient.from('d3_pesanan').select('*')
+    ]);
+
+    if (menuRes.error || stokRes.error || promoRes.error || orderRes.error) {
+        console.error('Gagal mengambil data dari Supabase:', {
+            menu: menuRes.error,
+            stok: stokRes.error,
+            promo: promoRes.error,
+            order: orderRes.error
+        });
+        return;
+    }
+
+    const stokMap = new Map((stokRes.data || []).map(s => [s.id_menu, s.jumlah_stok]));
+
+    cacheMenus = (menuRes.data || []).map(m => {
+        const jumlahStok = stokMap.get(m.id_menu) ?? 0;
+        return {
+            id: m.id_menu,
+            nama: m.nama_menu,
+            kategori: m.kategori,
+            deskripsi: m.deskripsi || '',
+            harga: m.harga_menu,
+            stok: jumlahStok,
+            tersedia: m.tersedia && jumlahStok > 0,
+            favorit: Boolean(m.favorit),
+            img: m.img || 'https://via.placeholder.com/150'
+        };
+    });
+
+    cachePromos = (promoRes.data || [])
+        .filter(p => p.aktif !== false)
+        .map(p => ({
+            kode: p.kode_promo,
+            nama: p.nama_promo || p.kode_promo,
+            tipe: p.jenis_diskon || 'Nominal',
+            nilai: p.nilai_diskon,
+            minBelanja: p.min_belanja || 0,
+            status: p.aktif ? 'Aktif' : 'Nonaktif'
+        }));
+
+    cacheOrders = (orderRes.data || []).map(o => ({
+        id: o.id_pesanan,
+        pelanggan: o.pelanggan,
+        layanan: o.layanan,
+        items: Array.isArray(o.items) ? o.items : [],
+        subtotal: o.subtotal || 0,
+        diskon: o.diskon || 0,
+        pajak: o.pajak || 0,
+        biayaAntar: o.biaya_antar || 0,
+        totalBayar: o.total_bayar || 0,
+        statusPesanan: o.status_pesanan || 'Menunggu Bayar',
+        waktuPesan: o.waktu_pesan || 'Baru saja',
+        kokiNote: o.koki_note || ''
+    })).reverse();
+}
+
+async function initSystem() {
+    const container = document.getElementById('app-content');
+    if (container) {
+        container.innerHTML = `<div class="min-h-screen flex items-center justify-center text-xs font-bold text-slate-500">Menghubungkan ke Database Supabase...</div>`;
+    }
+
+    await seedInitialDataIfEmpty();
+    await fetchAllSupabaseData();
+
+    const savedUser = sessionStorage.getItem('SPOR_LOGGED_USER');
+    if (savedUser) {
+        currentLoggedInUser = JSON.parse(savedUser);
+    }
+
+    if (cachePromos.length > 0 && !selectedPromo) {
+        selectedPromo = cachePromos[0];
+    }
+
+    renderView();
+}
+
+function renderView() {
+    const container = document.getElementById('app-content');
+    if (!container) return;
+
+    if (!currentLoggedInUser) {
+        container.innerHTML = renderAuthView();
+        return;
+    }
+
+    if (currentLoggedInUser.role === 'Pelanggan') {
+        container.innerHTML = renderCustomerView();
+    } else if (currentLoggedInUser.role === 'Dapur') {
+        container.innerHTML = renderKitchenView();
+    } else if (currentLoggedInUser.role === 'Manajer') {
+        container.innerHTML = renderManagerView();
+    }
+}
+
+/* ==========================================
+   AUTH MODULE (D1: d1_pengguna)
+   ========================================== */
+function renderAuthView() {
+    return `
+    <div class="min-h-screen bg-slate-900 flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl space-y-6">
+            <div class="text-center space-y-2">
+                <div class="w-14 h-14 bg-orange-600 text-white rounded-2xl mx-auto flex items-center justify-center text-2xl shadow-lg">
+                    <i class="fa-solid fa-utensils"></i>
+                </div>
+                <h1 class="text-xl font-black text-slate-800">Dapur Rasa Nusantara</h1>
+                <p class="text-xs text-slate-500">Sistem Pemesanan Online Restoran (SPOR)</p>
+            </div>
+
+            <div class="flex bg-slate-100 p-1 rounded-xl text-xs font-bold">
+                <button onclick="setAuthMode('login')" class="flex-1 py-2 rounded-lg transition-all ${authMode === 'login' ? 'bg-white text-orange-700 shadow-sm' : 'text-slate-500'}">Masuk (Login)</button>
+                <button onclick="setAuthMode('register')" class="flex-1 py-2 rounded-lg transition-all ${authMode === 'register' ? 'bg-white text-orange-700 shadow-sm' : 'text-slate-500'}">Daftar Akun Baru</button>
+            </div>
+
+            ${authMode === 'login' ? `
+                <div class="space-y-4 text-xs">
+                    <div class="space-y-1.5"><label class="font-bold text-slate-700">Email Akun:</label><input type="email" id="login-email" placeholder="email@domain.com" class="w-full bg-slate-50 border rounded-xl px-3 py-2.5"></div>
+                    <div class="space-y-1.5"><label class="font-bold text-slate-700">Password:</label><input type="password" id="login-pass" placeholder="••••••••" class="w-full bg-slate-50 border rounded-xl px-3 py-2.5"></div>
+                    <button onclick="handleLogin()" class="w-full bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 rounded-xl shadow-md">Masuk ke Sistem</button>
+                </div>
+            ` : `
+                <div class="space-y-4 text-xs">
+                    <div class="space-y-1.5"><label class="font-bold text-slate-700">Nama Lengkap:</label><input type="text" id="reg-nama" placeholder="Siti Rahma" class="w-full bg-slate-50 border rounded-xl px-3 py-2.5"></div>
+                    <div class="space-y-1.5"><label class="font-bold text-slate-700">Email:</label><input type="email" id="reg-email" placeholder="siti@gmail.com" class="w-full bg-slate-50 border rounded-xl px-3 py-2.5"></div>
+                    <div class="space-y-1.5"><label class="font-bold text-slate-700">Password:</label><input type="password" id="reg-pass" placeholder="••••••••" class="w-full bg-slate-50 border rounded-xl px-3 py-2.5"></div>
+                    <button onclick="handleRegister()" class="w-full bg-orange-600 hover:bg-orange-700 text-white font-bold py-3 rounded-xl shadow-md">Daftar Sebagai Pelanggan</button>
+                </div>
+            `}
+        </div>
+    </div>
+    `;
+}
+
+function setAuthMode(mode) { authMode = mode; renderView(); }
+
+async function handleLogin() {
+    const email = document.getElementById('login-email').value.trim();
+    const pass = document.getElementById('login-pass').value.trim();
+
+    if (!email || !pass) {
+        alert("Masukkan email dan password!");
+        return;
+    }
+
+    const { data, error } = await supabaseClient
+        .from('d1_pengguna')
+        .select('*')
+        .eq('email', email)
+        .eq('password_hash', pass)
+        .maybeSingle();
+
+    if (error) {
+        console.error('Error login D1:', error);
+        alert("Terjadi kesalahan koneksi ke Supabase! Pastikan Publishable Key sudah benar.");
+        return;
+    }
+
+    if (!data) {
+        alert("Email atau password salah!");
+        return;
+    }
+
+    currentLoggedInUser = {
+        id: data.id_pengguna,
+        email: data.email,
+        nama: data.nama,
+        role: data.peran
+    };
+    sessionStorage.setItem('SPOR_LOGGED_USER', JSON.stringify(currentLoggedInUser));
+
+    await fetchAllSupabaseData();
+    if (cachePromos.length > 0 && !selectedPromo) {
+        selectedPromo = cachePromos[0];
+    }
+    renderView();
+}
+
+async function handleRegister() {
+    const nama = document.getElementById('reg-nama').value.trim();
+    const email = document.getElementById('reg-email').value.trim();
+    const pass = document.getElementById('reg-pass').value.trim();
+
+    if (!nama || !email || !pass) { alert("Semua kolom harus diisi!"); return; }
+
+    const { data: existing } = await supabaseClient
+        .from('d1_pengguna')
+        .select('email')
+        .eq('email', email)
+        .maybeSingle();
+
+    if (existing) { alert("Email sudah terdaftar!"); return; }
+
+    const newId = 'USR-' + Math.floor(1000 + Math.random() * 9000);
+    const { error } = await supabaseClient.from('d1_pengguna').insert({
+        id_pengguna: newId,
+        nama: nama,
+        email: email,
+        password_hash: pass,
+        peran: 'Pelanggan',
+        status_akun: 'Aktif'
+    });
+
+    if (error) {
+        console.error('Error register D1:', error);
+        alert("Gagal mendaftarkan akun ke database!");
+        return;
+    }
+
+    alert("Registrasi berhasil tersimpan! Silakan login.");
+    authMode = 'login';
+    renderView();
+}
+
+function handleLogout() {
+    currentLoggedInUser = null;
+    currentCart = [];
+    sessionStorage.removeItem('SPOR_LOGGED_USER');
+    renderView();
+}
+
+/* ==========================================
+   1. CUSTOMER VIEW MODULE
+   ========================================== */
+function renderCustomerView() {
+    const menus = cacheMenus;
+    const promos = cachePromos;
+    const orders = cacheOrders;
+    const myOrders = orders.filter(o => o.pelanggan === currentLoggedInUser.nama);
+
+    if (currentCustomerNav === 'pesanan') {
+        return renderCustomerOrderHistory(myOrders);
+    }
+
+    const subtotal = currentCart.reduce((sum, item) => sum + (item.harga * item.qty), 0);
+    let diskon = 0;
+    if (selectedPromo && subtotal >= (selectedPromo.minBelanja || 0)) {
+        diskon = selectedPromo.nilai;
+    }
+
+    const taxable = Math.max(0, subtotal - diskon);
+    const pajak = Math.round(taxable * 0.10);
+    const biayaAntar = currentServiceType === 'Antar' ? 10000 : 0;
+    const totalBayar = taxable + pajak + biayaAntar;
+    const totalItemCount = currentCart.reduce((sum, item) => sum + item.qty, 0);
+
+    return `
+    <nav class="bg-slate-900 text-white px-4 py-2.5 text-xs flex justify-between items-center border-b border-slate-800 sticky top-0 z-50">
+        <div class="flex items-center gap-4">
+            <div class="flex items-center gap-2">
+                <i class="fa-solid fa-utensils text-orange-500 text-sm"></i>
+                <span class="font-bold">Halo, ${currentLoggedInUser.nama} (Pelanggan)</span>
+            </div>
+            <button onclick="setCustomerNav('pesanan')" class="bg-orange-600 hover:bg-orange-700 text-white px-3 py-1 rounded-lg font-bold transition-all">
+                <i class="fa-solid fa-clock-rotate-left mr-1"></i> Riwayat & Status Pesanan (${myOrders.length})
+            </button>
+        </div>
+        <button onclick="handleLogout()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg font-bold transition-all">
+            <i class="fa-solid fa-right-from-bracket mr-1"></i> Keluar
+        </button>
+    </nav>
+
+    <div class="ecommerce-container pb-20 mt-4">
+        <div class="space-y-6">
+            <div class="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-center gap-4 shadow-sm">
+                <div class="flex items-center gap-4">
+                    <div class="w-12 h-12 bg-orange-600 rounded-2xl flex items-center justify-center text-white text-lg shadow-sm">
+                        <i class="fa-solid fa-store"></i>
+                    </div>
+                    <div>
+                        <h1 class="font-extrabold text-base text-slate-800">Dapur Rasa Nusantara (Cabang Pusat)</h1>
+                        <p class="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
+                            <i class="fa-solid fa-star text-amber-400"></i> 4.9 • <span class="text-emerald-600 font-bold">Buka</span>
+                        </p>
+                    </div>
+                </div>
+                <div class="bg-slate-100 p-1 rounded-xl flex text-xs font-semibold w-full sm:w-auto">
+                    <button onclick="setService('Ambil')" class="flex-1 sm:flex-none px-4 py-2 rounded-lg transition-all ${currentServiceType === 'Ambil' ? 'bg-white text-orange-700 shadow-sm font-bold' : 'text-slate-600'}">Ambil di Tempat</button>
+                    <button onclick="setService('Antar')" class="flex-1 sm:flex-none px-4 py-2 rounded-lg transition-all ${currentServiceType === 'Antar' ? 'bg-white text-orange-700 shadow-sm font-bold' : 'text-slate-600'}">Antar (Delivery)</button>
+                </div>
+            </div>
+
+            <div class="space-y-4">
+                <div class="flex justify-between items-center">
+                    <h3 class="font-bold text-base text-slate-800">Pilihan Menu Restoran</h3>
+                    <span class="text-xs text-slate-500">${menus.length} Menu Tersedia</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    ${menus.map(menu => {
+                        const cartItem = currentCart.find(i => i.id === menu.id);
+                        const qty = cartItem ? cartItem.qty : 0;
+                        const isHabis = !menu.tersedia || menu.stok <= 0;
+
+                        return `
+                        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex flex-col justify-between ${isHabis ? 'opacity-60 bg-slate-50' : ''}">
+                            <div class="relative h-40 mb-3">
+                                <img src="${menu.img}" class="w-full h-full object-cover rounded-xl" alt="${menu.nama}" onerror="this.src='https://via.placeholder.com/150'">
+                                ${menu.favorit ? '<span class="absolute top-2 left-2 bg-amber-500 text-white text-[10px] px-2 py-0.5 rounded-md font-bold shadow"><i class="fa-solid fa-star mr-1"></i> Favorit</span>' : ''}
+                                <span class="absolute bottom-2 right-2 bg-slate-900/70 text-white text-[10px] px-2 py-0.5 rounded-md font-mono">Stok: ${menu.stok}</span>
+                                ${isHabis ? '<div class="absolute inset-0 bg-slate-900/60 rounded-xl flex items-center justify-center text-white font-bold text-sm">STOK HABIS</div>' : ''}
+                            </div>
+                            <div>
+                                <div class="text-[10px] text-orange-600 font-bold uppercase tracking-wider">${menu.kategori}</div>
+                                <h4 class="font-bold text-sm text-slate-800 leading-snug">${menu.nama}</h4>
+                                <p class="text-xs text-slate-400 line-clamp-2 mt-1">${menu.deskripsi}</p>
+                            </div>
+                            <div class="flex justify-between items-center mt-4 pt-3 border-t border-slate-100">
+                                <span class="font-extrabold text-base text-orange-700">Rp${menu.harga.toLocaleString('id-ID')}</span>
+                                ${!isHabis ? (
+                                    qty > 0 ? `
+                                        <div class="flex items-center bg-orange-100 rounded-xl p-1 border border-orange-200">
+                                            <button onclick="updateCartQty('${menu.id}', -1)" class="w-7 h-7 bg-white text-orange-700 rounded-lg font-bold text-xs flex items-center justify-center">-</button>
+                                            <span class="w-8 text-center text-xs font-bold text-orange-800">${qty}</span>
+                                            <button onclick="updateCartQty('${menu.id}', 1)" class="w-7 h-7 bg-orange-700 text-white rounded-lg font-bold text-xs flex items-center justify-center">+</button>
+                                        </div>
+                                    ` : `
+                                        <button onclick="updateCartQty('${menu.id}', 1)" class="bg-orange-100 text-orange-700 hover:bg-orange-600 hover:text-white text-xs font-bold px-4 py-2 rounded-xl border border-orange-200 transition-all">+ Tambah</button>
+                                    `
+                                ) : `<span class="text-xs text-slate-400 bg-slate-200 px-3 py-1.5 rounded-xl font-medium">Habis</span>`}
+                            </div>
+                        </div>
+                        `;
+                    }).join('')}
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4 sticky top-16">
+            <h3 class="font-bold text-sm text-slate-800 pb-3 border-b border-slate-100 flex justify-between items-center">
+                <span>Ringkasan Keranjang</span>
+                <span class="bg-orange-100 text-orange-700 text-xs px-2.5 py-0.5 rounded-full font-bold">${totalItemCount} Item</span>
+            </h3>
+
+            <div class="space-y-1.5 pt-1">
+                <label class="text-xs font-bold text-slate-700">Kode Promo:</label>
+                <select id="select-promo" onchange="applySelectedPromo()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium">
+                    <option value="">-- Pilih Promo Tersedia --</option>
+                    ${promos.map(p => `
+                        <option value="${p.kode}" ${selectedPromo && selectedPromo.kode === p.kode ? 'selected' : ''}>
+                            ${p.kode} (Min. Rp${p.minBelanja.toLocaleString('id-ID')})
+                        </option>
+                    `).join('')}
+                </select>
+            </div>
+
+            <div class="space-y-3 max-h-40 overflow-y-auto pr-1 border-t border-slate-100 pt-3">
+                ${currentCart.length === 0 ? `
+                    <div class="text-center py-4 text-slate-400 text-xs"><p>Keranjang belanja kosong.</p></div>
+                ` : currentCart.map(item => `
+                    <div class="flex justify-between items-center text-xs">
+                        <div>
+                            <div class="font-semibold text-slate-800">${item.nama}</div>
+                            <div class="text-[11px] text-slate-400">${item.qty}x @ Rp${item.harga.toLocaleString('id-ID')}</div>
+                        </div>
+                        <span class="font-bold text-slate-700">Rp${(item.harga * item.qty).toLocaleString('id-ID')}</span>
+                    </div>
+                `).join('')}
+            </div>
+
+            <div class="border-t border-slate-100 pt-3 space-y-2 text-xs text-slate-600">
+                <div class="flex justify-between"><span>Subtotal</span><span class="font-semibold text-slate-800">Rp${subtotal.toLocaleString('id-ID')}</span></div>
+                <div class="flex justify-between text-emerald-600 font-medium">
+                    <span>Diskon (${selectedPromo ? selectedPromo.kode : 'Tidak Ada'})</span>
+                    <span>-Rp${diskon.toLocaleString('id-ID')}</span>
+                </div>
+                <div class="flex justify-between"><span>Pajak (10%)</span><span class="font-semibold text-slate-800">Rp${pajak.toLocaleString('id-ID')}</span></div>
+                <div class="flex justify-between"><span>Biaya Antar</span><span class="font-semibold text-slate-800">Rp${biayaAntar.toLocaleString('id-ID')}</span></div>
+            </div>
+
+            <div class="border-t border-slate-200 pt-3 flex justify-between items-center">
+                <div>
+                    <div class="text-[11px] text-slate-400">Total Pembayaran</div>
+                    <div class="text-xl font-black text-orange-700">Rp${totalBayar.toLocaleString('id-ID')}</div>
+                </div>
+                <button onclick="checkoutOrder()" class="bg-orange-700 hover:bg-orange-800 text-white font-bold px-5 py-3 rounded-xl text-xs shadow-md transition-all flex items-center gap-2">
+                    <span>Checkout</span> <i class="fa-solid fa-arrow-right"></i>
+                </button>
+            </div>
+        </div>
+    </div>
+    `;
+}
+
+function applySelectedPromo() {
+    const kode = document.getElementById('select-promo').value;
+    selectedPromo = cachePromos.find(p => p.kode === kode) || null;
+    renderView();
+}
+
+function renderCustomerOrderHistory(myOrders) {
+    return `
+    <nav class="bg-slate-900 text-white px-4 py-2.5 text-xs flex justify-between items-center border-b border-slate-800 sticky top-0 z-50">
+        <div class="flex items-center gap-2 font-bold">
+            <i class="fa-solid fa-clock-rotate-left text-orange-500"></i> Riwayat & Status Pesanan Saya
+        </div>
+        <button onclick="setCustomerNav('beranda')" class="bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 rounded-lg font-bold">
+            <i class="fa-solid fa-arrow-left mr-1"></i> Kembali ke Katalog
+        </button>
+    </nav>
+
+    <div class="max-w-3xl mx-auto p-4 space-y-6 my-4">
+        ${myOrders.length === 0 ? `
+            <div class="bg-white rounded-2xl p-10 text-center border border-slate-200 shadow-sm space-y-3">
+                <i class="fa-solid fa-receipt text-4xl text-slate-300"></i>
+                <p class="text-xs text-slate-500">Belum ada riwayat pesanan.</p>
+                <button onclick="setCustomerNav('beranda')" class="bg-orange-600 text-white px-4 py-2 rounded-xl text-xs font-bold">Mulai Belanja</button>
+            </div>
+        ` : myOrders.map(order => {
+            const isLunas = order.statusPesanan !== 'Menunggu Bayar';
+            const statusColor = order.statusPesanan === 'Menunggu Bayar' ? 'bg-amber-100 text-amber-800' :
+                                order.statusPesanan === 'Diterima' ? 'bg-blue-100 text-blue-800' :
+                                order.statusPesanan === 'Diproses' ? 'bg-sky-100 text-sky-800' :
+                                order.statusPesanan === 'Siap' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-800';
+
+            return `
+            <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+                <div class="flex justify-between items-center pb-3 border-b border-slate-100">
+                    <div>
+                        <span class="font-black text-sm text-slate-800 font-mono">${order.id}</span>
+                        <div class="text-[11px] text-slate-400">Layanan: ${order.layanan} • Waktu: ${order.waktuPesan}</div>
+                    </div>
+                    <span class="px-3 py-1 rounded-full text-xs font-bold ${statusColor}">
+                        Status: ${order.statusPesanan === 'Menunggu Bayar' ? 'Menunggu Pembayaran ⏳' : order.statusPesanan === 'Diterima' ? 'Dibayar / Diterima Dapur 👨‍🍳' : order.statusPesanan === 'Diproses' ? 'Sedang Dimasak 🔥' : order.statusPesanan === 'Siap' ? 'Siap Saji / Diantar 🚀' : 'Selesai ✅'}
+                    </span>
+                </div>
+
+                <div class="space-y-2 text-xs">
+                    <div class="font-bold text-slate-700">Daftar Menu Pesanan:</div>
+                    ${order.items.map(i => `
+                        <div class="flex justify-between text-slate-600">
+                            <span>• ${i.qty}x ${i.nama}</span>
+                            <span class="font-semibold">Rp${(i.harga * i.qty).toLocaleString('id-ID')}</span>
+                        </div>
+                    `).join('')}
+                </div>
+
+                <!-- BAGIAN QRIS INTERAKTIF (KLIK QRCODE UNTUK SIMULASI BAYAR) -->
+                <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-center gap-4">
+                    <div class="bg-white p-2 rounded-lg border shadow-sm text-center relative group cursor-pointer" onclick="simulatePayment('${order.id}')" title="Klik untuk simulasi Scan & Bayar QRIS">
+                        <img src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=SPOR-PAYMENT-${order.id}" class="w-24 h-24 mx-auto mb-1 transition-all group-hover:opacity-75" alt="QRIS">
+                        <span class="text-[9px] font-mono text-slate-400 block">NMID: ID10202688429</span>
+                        ${!isLunas ? `
+                            <div class="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-all rounded-lg flex items-center justify-center text-white text-[10px] font-bold text-center p-1">
+                                Klik untuk Scan & Bayar 📱
+                            </div>
+                        ` : ''}
+                    </div>
+                    <div class="space-y-1.5 flex-1 text-xs text-center sm:text-left">
+                        <div class="font-bold text-slate-800 flex items-center gap-1.5 justify-center sm:justify-start">
+                            <i class="fa-solid fa-qrcode text-orange-600"></i> Pembayaran QRIS Instant
+                            ${isLunas ? '<span class="bg-emerald-100 text-emerald-700 text-[10px] px-2 py-0.5 rounded-full font-bold">LUNAS ✅</span>' : ''}
+                        </div>
+                        <p class="text-slate-500">
+                            ${isLunas ? 'Pembayaran berhasil dikonfirmasi oleh Payment Gateway.' : 'Klik pada gambar QR Code di samping untuk mensimulasikan pemindaian (*scan*) dan pembayaran sukses.'}
+                        </p>
+                        <div class="text-sm font-black text-orange-700 pt-1">Total Tagihan: Rp${order.totalBayar.toLocaleString('id-ID')}</div>
+                    </div>
+                </div>
+
+                <div class="pt-2 border-t border-slate-100 text-[11px] text-orange-800 bg-orange-50 p-2.5 rounded-xl">
+                    <i class="fa-solid fa-circle-info mr-1"></i> ${order.kokiNote}
+                </div>
+            </div>
+            `;
+        }).join('')}
+    </div>
+    `;
+}
+
+// FUNGSI SIMULASI KLIK / SCAN QRIS PEMBAYARAN BERHASIL (UPDATE D3 & D4)
+async function simulatePayment(orderId) {
+    const order = cacheOrders.find(o => o.id === orderId);
+    if (!order) return;
+
+    if (order.statusPesanan !== 'Menunggu Bayar') {
+        alert("Pesanan ini sudah dibayar sebelumnya!");
+        return;
+    }
+
+    const newNote = 'Pembayaran QRIS Berhasil! Pesanan diteruskan ke Dapur.';
+
+    const { error: errOrd } = await supabaseClient
+        .from('d3_pesanan')
+        .update({ status_pesanan: 'Diterima', koki_note: newNote })
+        .eq('id_pesanan', orderId);
+
+    const { error: errPay } = await supabaseClient
+        .from('d4_pembayaran')
+        .update({ status_bayar: 'Berhasil', waktu_bayar: new Date().toISOString() })
+        .eq('id_pesanan', orderId);
+
+    if (errOrd || errPay) {
+        console.error('Error update pembayaran D3/D4:', errOrd || errPay);
+        alert("Gagal memperbarui pembayaran di database!");
+        return;
+    }
+
+    alert(`🎉 Pembayaran untuk pesanan #${orderId} BERHASIL!\nData transaksi telah diperbarui di database (D3 & D4).`);
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+/* ==========================================
+   2. KITCHEN DISPLAY SYSTEM MODULE (KDS)
+   ========================================== */
+function renderKitchenView() {
+    const orders = cacheOrders;
+    const diterimOrders = orders.filter(o => o.statusPesanan === 'Diterima' || o.statusPesanan === 'Menunggu Bayar');
+    const diprosesOrders = orders.filter(o => o.statusPesanan === 'Diproses');
+    const siapOrders = orders.filter(o => o.statusPesanan === 'Siap');
+
+    return `
+    <nav class="bg-slate-900 text-white px-4 py-2.5 text-xs flex justify-between items-center border-b border-slate-800">
+        <div class="flex items-center gap-2 font-bold"><i class="fa-solid fa-fire-burner text-orange-500"></i> KDS Dapur - ${currentLoggedInUser.nama}</div>
+        <div class="flex items-center gap-2">
+            <button onclick="refreshDataManual()" class="bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 rounded-lg font-bold"><i class="fa-solid fa-rotate mr-1"></i> Segarkan</button>
+            <button onclick="handleLogout()" class="bg-red-600 text-white px-3 py-1.5 rounded-lg font-bold">Keluar</button>
+        </div>
+    </nav>
+    <div class="bg-slate-950 text-slate-100 min-h-screen p-4 font-sans">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="bg-slate-900/60 p-3 rounded-2xl border border-slate-800">
+                <div class="flex justify-between items-center mb-3 pb-2 border-b border-slate-800"><span class="font-bold text-xs text-amber-400">Diterima</span><span class="bg-amber-400/10 text-amber-400 text-[10px] px-2 py-0.5 rounded-full">${diterimOrders.length}</span></div>
+                <div class="space-y-3">
+                    ${diterimOrders.map(o => `
+                        <div class="bg-slate-900 p-3.5 rounded-xl border border-slate-800 space-y-2">
+                            <div class="flex justify-between"><div class="font-black text-white font-mono">#${o.id}</div><div class="text-[11px] text-orange-400">${o.pelanggan}</div></div>
+                            <div class="text-xs text-slate-300">${o.items.map(i => `<div>• ${i.qty}x ${i.nama}</div>`).join('')}</div>
+                            <button onclick="updateOrderStatus('${o.id}', 'Diproses')" class="w-full bg-orange-600 text-white font-bold py-1.5 rounded text-xs">Mulai Masak 👨‍🍳</button>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+            <div class="bg-slate-900/60 p-3 rounded-2xl border border-slate-800">
+                <div class="flex justify-between items-center mb-3 pb-2 border-b border-slate-800"><span class="font-bold text-xs text-sky-400">Diproses (Dimasak)</span><span class="bg-sky-400/10 text-sky-400 text-[10px] px-2 py-0.5 rounded-full">${diprosesOrders.length}</span></div>
+                <div class="space-y-3">
+                    ${diprosesOrders.map(o => `
+                        <div class="bg-slate-900 p-3.5 rounded-xl border border-slate-800 space-y-2">
+                            <div class="flex justify-between"><div class="font-black text-white font-mono">#${o.id}</div><div class="text-[11px] text-orange-400">${o.pelanggan}</div></div>
+                            <div class="text-xs text-slate-300">${o.items.map(i => `<div>• ${i.qty}x ${i.nama}</div>`).join('')}</div>
+                            <button onclick="updateOrderStatus('${o.id}', 'Siap')" class="w-full bg-emerald-600 text-white font-bold py-1.5 rounded text-xs">Tandai Siap Saji 🚀</button>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+            <div class="bg-slate-900/60 p-3 rounded-2xl border border-slate-800">
+                <div class="flex justify-between items-center mb-3 pb-2 border-b border-slate-800"><span class="font-bold text-xs text-emerald-400">Siap Saji</span><span class="bg-emerald-400/10 text-emerald-400 text-[10px] px-2 py-0.5 rounded-full">${siapOrders.length}</span></div>
+                <div class="space-y-3">
+                    ${siapOrders.map(o => `
+                        <div class="bg-slate-900 p-3.5 rounded-xl border border-slate-800 space-y-2">
+                            <div class="flex justify-between"><div class="font-black text-white font-mono">#${o.id}</div><div class="text-[11px] text-orange-400">${o.pelanggan}</div></div>
+                            <div class="text-xs text-slate-300">${o.items.map(i => `<div>• ${i.qty}x ${i.nama}</div>`).join('')}</div>
+                            <button onclick="updateOrderStatus('${o.id}', 'Selesai')" class="w-full bg-slate-800 text-slate-200 font-bold py-1.5 rounded text-xs border border-slate-700">Selesaikan Pesanan ✅</button>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        </div>
+    </div>
+    `;
+}
+
+/* ==========================================
+   3. MANAGER ADMIN DASHBOARD MODULE
+   ========================================== */
+function renderManagerView() {
+    const menus = cacheMenus;
+    const promos = cachePromos;
+    const orders = cacheOrders;
+
+    const totalPenjualanKotor = orders.reduce((sum, o) => sum + (o.totalBayar || 0), 0);
+    const jumlahTransaksi = orders.length;
+    const rataRataTransaksi = jumlahTransaksi > 0 ? Math.round(totalPenjualanKotor / jumlahTransaksi) : 0;
+    const totalPajak = orders.reduce((sum, o) => sum + (o.pajak || 0), 0);
+
+    return `
+    <nav class="bg-slate-900 text-white px-4 py-2.5 text-xs flex justify-between items-center border-b border-slate-800">
+        <div class="flex items-center gap-2 font-bold"><i class="fa-solid fa-chart-line text-orange-500"></i> Manajer - ${currentLoggedInUser.nama}</div>
+        <div class="flex items-center gap-2">
+            <button onclick="refreshDataManual()" class="bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 rounded-lg font-bold"><i class="fa-solid fa-rotate mr-1"></i> Segarkan Data</button>
+            <button onclick="handleLogout()" class="bg-red-600 text-white px-3 py-1.5 rounded-lg font-bold">Keluar</button>
+        </div>
+    </nav>
+    <div class="min-h-screen bg-slate-50 p-6 space-y-6">
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white p-4 rounded-2xl border shadow-sm space-y-1">
+                <div class="text-[11px] text-slate-400 font-medium">Total Penjualan Kotor</div>
+                <div class="text-xl font-black text-slate-800">Rp${totalPenjualanKotor.toLocaleString('id-ID')}</div>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border shadow-sm space-y-1">
+                <div class="text-[11px] text-slate-400 font-medium">Jumlah Transaksi</div>
+                <div class="text-xl font-black text-slate-800">${jumlahTransaksi} <span class="text-xs font-normal text-slate-400">Pesanan</span></div>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border shadow-sm space-y-1">
+                <div class="text-[11px] text-slate-400 font-medium">Rata-rata Transaksi (AOV)</div>
+                <div class="text-xl font-black text-slate-800">Rp${rataRataTransaksi.toLocaleString('id-ID')}</div>
+            </div>
+            <div class="bg-white p-4 rounded-2xl border shadow-sm space-y-1">
+                <div class="text-[11px] text-slate-400 font-medium">Total Pajak Restoran (10%)</div>
+                <div class="text-xl font-black text-slate-800">Rp${totalPajak.toLocaleString('id-ID')}</div>
+            </div>
+        </div>
+
+        <div class="bg-white p-5 rounded-2xl border shadow-sm space-y-4">
+            <h3 class="font-bold text-sm text-slate-800"><i class="fa-solid fa-plus-circle text-orange-600 mr-1"></i> Tambah Menu Baru Restoran</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+                <input type="text" id="new-menu-nama" placeholder="Nama Menu" class="bg-slate-50 border rounded-xl px-3 py-2">
+                <select id="new-menu-kategori" class="bg-slate-50 border rounded-xl px-3 py-2 font-medium">
+                    <option value="Makanan Utama">Makanan Utama</option>
+                    <option value="Minuman Segar">Minuman Segar</option>
+                    <option value="Camilan">Camilan</option>
+                </select>
+                <input type="text" id="new-menu-img" placeholder="URL Foto (https://...)" class="bg-slate-50 border rounded-xl px-3 py-2">
+                <input type="number" id="new-menu-harga" placeholder="Harga (Rp)" class="bg-slate-50 border rounded-xl px-3 py-2">
+                <input type="number" id="new-menu-stok" placeholder="Stok Awal" class="bg-slate-50 border rounded-xl px-3 py-2">
+                <button onclick="addNewMenu()" class="bg-orange-600 hover:bg-orange-700 text-white font-bold py-2 rounded-xl shadow-sm">
+                    <i class="fa-solid fa-plus mr-1"></i> Simpan Menu
+                </button>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-3 items-center">
+                <input type="text" id="new-menu-desc" placeholder="Deskripsi Singkat Menu..." class="w-full bg-slate-50 border rounded-xl px-3 py-2 text-xs">
+                <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap bg-amber-50 px-3 py-2 rounded-xl border border-amber-200">
+                    <input type="checkbox" id="new-menu-favorit" class="w-4 h-4 text-orange-600 rounded">
+                    <span>Tandai sebagai Menu Favorit ⭐</span>
+                </label>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 bg-white p-5 rounded-2xl border shadow-sm space-y-4">
+                <h3 class="font-bold text-sm text-slate-800">Master Data Menu & Stok (D2 & D5)</h3>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-xs text-left">
+                        <thead class="bg-slate-50 text-slate-500 uppercase text-[10px] border-b">
+                            <tr><th class="p-2.5">ID</th><th class="p-2.5">Nama Menu</th><th class="p-2.5 text-center">Stok</th><th class="p-2.5 text-center">Aksi (Simpan/Hapus)</th></tr>
+                        </thead>
+                        <tbody class="divide-y">
+                            ${menus.map(m => `
+                                <tr class="hover:bg-slate-50">
+                                    <td class="p-2.5 font-mono text-slate-400">${m.id}</td>
+                                    <td class="p-2.5 font-bold text-slate-800">${m.nama} <span class="text-[10px] text-orange-600 font-normal">(${m.kategori})</span></td>
+                                    <td class="p-2.5 text-center"><input type="number" id="input-stok-${m.id}" value="${m.stok}" class="w-16 bg-slate-100 border rounded text-center font-bold py-1"></td>
+                                    <td class="p-2.5 text-center space-x-1">
+                                        <button onclick="saveManualStock('${m.id}')" class="bg-orange-600 hover:bg-orange-700 text-white px-2.5 py-1 rounded font-bold shadow-sm">Simpan</button>
+                                        <button onclick="deleteMenu('${m.id}')" class="bg-red-600 hover:bg-red-700 text-white px-2.5 py-1 rounded font-bold shadow-sm"><i class="fa-solid fa-trash"></i></button>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="bg-white p-5 rounded-2xl border shadow-sm space-y-4">
+                <h3 class="font-bold text-sm text-slate-800">Kelola Kode Promo (D2)</h3>
+                <div class="space-y-2 bg-slate-50 p-3 rounded-xl border text-xs">
+                    <div class="font-bold text-slate-700">Tambah Promo Baru</div>
+                    <input type="text" id="input-kode-promo" placeholder="Kode (Cth: HEMAT)" class="w-full bg-white border rounded px-2.5 py-1.5 uppercase font-mono">
+                    <input type="number" id="input-nilai-promo" placeholder="Nominal Potongan" class="w-full bg-white border rounded px-2.5 py-1.5">
+                    <input type="number" id="input-min-promo" placeholder="Min. Belanja" class="w-full bg-white border rounded px-2.5 py-1.5">
+                    <button onclick="addNewPromo()" class="w-full bg-orange-600 text-white font-bold py-2 rounded shadow-sm">Tambah Promo</button>
+                </div>
+                <div class="space-y-2 max-h-48 overflow-y-auto">
+                    ${promos.map(p => `
+                        <div class="p-2.5 border rounded-xl bg-white flex justify-between items-center text-xs">
+                            <div>
+                                <span class="font-mono font-bold text-orange-700">${p.kode}</span>
+                                <div class="text-[10px] text-slate-400">Potongan Rp${p.nilai.toLocaleString('id-ID')} • Min Rp${p.minBelanja.toLocaleString('id-ID')}</div>
+                            </div>
+                            <button onclick="deletePromo('${p.kode}')" class="text-red-500 font-bold p-1"><i class="fa-solid fa-trash"></i></button>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>
+        </div>
+    </div>
+    `;
+}
+
+async function refreshDataManual() {
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+async function addNewMenu() {
+    const nama = document.getElementById('new-menu-nama').value.trim();
+    const kategori = document.getElementById('new-menu-kategori').value;
+    const img = document.getElementById('new-menu-img').value.trim();
+    const harga = parseInt(document.getElementById('new-menu-harga').value) || 0;
+    const stok = parseInt(document.getElementById('new-menu-stok').value) || 0;
+    const deskripsi = document.getElementById('new-menu-desc').value.trim();
+    const favorit = document.getElementById('new-menu-favorit').checked;
+
+    if (!nama || !img || harga <= 0) {
+        alert("Nama menu, URL foto, dan harga minimal harus diisi dengan benar!");
+        return;
+    }
+
+    const newId = 'MNU-' + Math.floor(100 + Math.random() * 900);
+
+    const { error: errMenu } = await supabaseClient.from('d2_menu').insert({
+        id_menu: newId,
+        nama_menu: nama,
+        kategori: kategori,
+        deskripsi: deskripsi || 'Menu spesial pilihan restoran.',
+        harga_menu: harga,
+        tersedia: stok > 0,
+        favorit: favorit,
+        img: img
+    });
+
+    if (errMenu) {
+        console.error('Error tambah menu D2:', errMenu);
+        alert("Gagal menyimpan menu ke database!");
+        return;
+    }
+
+    const { error: errStok } = await supabaseClient.from('d5_stok').insert({
+        id_menu: newId,
+        jumlah_stok: stok
+    });
+
+    if (errStok) {
+        console.error('Error tambah stok D5:', errStok);
+    }
+
+    alert("Menu baru berhasil disimpan ke Supabase (D2 & D5)!");
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+async function deleteMenu(menuId) {
+    if (!confirm("Apakah Anda yakin ingin menghapus menu ini?")) return;
+
+    const { error } = await supabaseClient.from('d2_menu').delete().eq('id_menu', menuId);
+    if (error) {
+        console.error('Error hapus menu D2:', error);
+        alert("Gagal menghapus menu dari database!");
+        return;
+    }
+
+    alert("Menu berhasil dihapus dari Supabase!");
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+async function addNewPromo() {
+    const kode = document.getElementById('input-kode-promo').value.trim().toUpperCase();
+    const nilai = parseInt(document.getElementById('input-nilai-promo').value) || 0;
+    const minBelanja = parseInt(document.getElementById('input-min-promo').value) || 0;
+
+    if (!kode || nilai <= 0) { alert("Isi data promo dengan benar!"); return; }
+    if (cachePromos.some(p => p.kode === kode)) { alert("Kode promo sudah ada!"); return; }
+
+    const { error } = await supabaseClient.from('d2_promo').insert({
+        kode_promo: kode,
+        nama_promo: kode,
+        jenis_diskon: 'Nominal',
+        nilai_diskon: nilai,
+        min_belanja: minBelanja,
+        aktif: true
+    });
+
+    if (error) {
+        console.error('Error tambah promo D2:', error);
+        alert("Gagal menambahkan promo ke database!");
+        return;
+    }
+
+    alert("Promo berhasil ditambahkan ke Supabase (D2)!");
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+async function deletePromo(kode) {
+    const { error } = await supabaseClient.from('d2_promo').delete().eq('kode_promo', kode);
+    if (error) {
+        console.error('Error hapus promo D2:', error);
+        alert("Gagal menghapus promo!");
+        return;
+    }
+
+    alert("Promo dihapus dari Supabase!");
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+function setCustomerNav(nav) { currentCustomerNav = nav; renderView(); }
+function setService(type) { currentServiceType = type; renderView(); }
+
+function updateCartQty(menuId, delta) {
+    const menu = cacheMenus.find(m => m.id === menuId);
+    if (!menu) return;
+
+    const item = currentCart.find(i => i.id === menuId);
+    const requestedQty = (item ? item.qty : 0) + delta;
+
+    if (requestedQty > menu.stok) {
+        alert("Stok tidak mencukupi! Sisa stok: " + menu.stok);
+        return;
+    }
+
+    if (item) {
+        item.qty += delta;
+        if (item.qty <= 0) currentCart = currentCart.filter(i => i.id !== menuId);
+    } else if (delta > 0) {
+        currentCart.push({ ...menu, qty: 1 });
+    }
+    renderView();
+}
+
+async function saveManualStock(menuId) {
+    const val = parseInt(document.getElementById(`input-stok-${menuId}`).value) || 0;
+
+    const { error: errStok } = await supabaseClient
+        .from('d5_stok')
+        .update({ jumlah_stok: val, waktu_update: new Date().toISOString() })
+        .eq('id_menu', menuId);
+
+    const { error: errMenu } = await supabaseClient
+        .from('d2_menu')
+        .update({ tersedia: val > 0 })
+        .eq('id_menu', menuId);
+
+    if (errStok || errMenu) {
+        console.error('Error update stok D5:', errStok || errMenu);
+        alert("Gagal memperbarui stok di database!");
+        return;
+    }
+
+    alert("Stok berhasil diperbarui di Supabase (D5)!");
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+async function checkoutOrder() {
+    if (currentCart.length === 0) { alert("Keranjang kosong!"); return; }
+
+    // 1. Update stok di D5 & D2
+    for (let item of currentCart) {
+        const m = cacheMenus.find(x => x.id === item.id);
+        if (m) {
+            const sisaStok = Math.max(0, m.stok - item.qty);
+            await supabaseClient
+                .from('d5_stok')
+                .update({ jumlah_stok: sisaStok, waktu_update: new Date().toISOString() })
+                .eq('id_menu', item.id);
+
+            await supabaseClient
+                .from('d2_menu')
+                .update({ tersedia: sisaStok > 0 })
+                .eq('id_menu', item.id);
+        }
+    }
+
+    // 2. Hitung rincian transaksi
+    const subtotal = currentCart.reduce((sum, i) => sum + (i.harga * i.qty), 0);
+    let diskon = 0;
+    if (selectedPromo && subtotal >= (selectedPromo.minBelanja || 0)) {
+        diskon = selectedPromo.nilai;
+    }
+
+    const taxable = Math.max(0, subtotal - diskon);
+    const pajak = Math.round(taxable * 0.10);
+    const antar = currentServiceType === 'Antar' ? 10000 : 0;
+    const totalBayar = taxable + pajak + antar;
+
+    const newOrderId = 'ORD-' + Math.floor(1000 + Math.random() * 9000);
+    const waktuSekarang = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+    // 3. Simpan ke D3 (d3_pesanan)
+    const { error: errOrder } = await supabaseClient.from('d3_pesanan').insert({
+        id_pesanan: newOrderId,
+        pelanggan: currentLoggedInUser.nama,
+        layanan: currentServiceType,
+        items: currentCart.map(i => ({
+            id: i.id,
+            nama: i.nama,
+            harga: i.harga,
+            qty: i.qty
+        })),
+        subtotal: subtotal,
+        diskon: diskon,
+        pajak: pajak,
+        biaya_antar: antar,
+        total_bayar: totalBayar,
+        status_pesanan: 'Menunggu Bayar',
+        waktu_pesan: waktuSekarang,
+        koki_note: 'Menunggu pembayaran QRIS dari pelanggan.'
+    });
+
+    if (errOrder) {
+        console.error('Error simpan pesanan D3:', errOrder);
+        alert("Gagal membuat pesanan di database!");
+        return;
+    }
+
+    // 4. Simpan ke D4 (d4_pembayaran)
+    const newPayId = 'PAY-' + Math.floor(1000 + Math.random() * 9000);
+    const { error: errPay } = await supabaseClient.from('d4_pembayaran').insert({
+        id_pembayaran: newPayId,
+        id_pesanan: newOrderId,
+        metode_bayar: 'QRIS',
+        jumlah_bayar: totalBayar,
+        status_bayar: 'Menunggu'
+    });
+
+    if (errPay) {
+        console.error('Error simpan pembayaran D4:', errPay);
+    }
+
+    currentCart = [];
+    currentCustomerNav = 'pesanan';
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+async function updateOrderStatus(id, status) {
+    let kokiNote = '';
+    if (status === 'Diproses') kokiNote = 'Koki sedang memasak pesanan Anda.';
+    if (status === 'Siap') kokiNote = 'Pesanan sudah matang dan siap disajikan/diantar.';
+    if (status === 'Selesai') kokiNote = 'Pesanan telah selesai. Terima kasih!';
+
+    const { error } = await supabaseClient
+        .from('d3_pesanan')
+        .update({ status_pesanan: status, koki_note: kokiNote })
+        .eq('id_pesanan', id);
+
+    if (error) {
+        console.error('Error update status D3:', error);
+        alert("Gagal memperbarui status pesanan di database!");
+        return;
+    }
+
+    await fetchAllSupabaseData();
+    renderView();
+}
+
+window.onload = initSystem;

@@ -1,0 +1,35 @@
+/* ==========================================
+   E-COMMERCE WEB LAYOUT STYLING (SPOR)
+   ========================================== */
+* { 
+    box-sizing: border-box; 
+    margin: 0; 
+    padding: 0; 
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+}
+
+body { 
+    background-color: #f8f9fa; 
+    color: #333; 
+}
+
+/* Layout Utama E-Commerce Full Screen */
+.ecommerce-container {
+    max-width: 1200px;
+    margin: 24px auto;
+    padding: 0 16px;
+    display: grid;
+    grid-template-columns: 1fr 380px; /* Kolom kiri katalog menu, kolom kanan keranjang */
+    gap: 24px;
+    align-items: start;
+}
+
+@media (max-width: 900px) {
+    .ecommerce-container {
+        grid-template-columns: 1fr; /* Responsif jadi 1 kolom di layar HP */
+    }
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: #ccc; border-radius: 4px; }
