@@ -20,6 +20,39 @@ let cachePromos = [];
 let cacheOrders = [];
 
 /* ==========================================
+   HELPER WAKTU WIB (ASIA/JAKARTA)
+   ========================================== */
+function getJamWIB() {
+    return new Date().toLocaleTimeString('en-GB', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+    });
+}
+
+function getWaktuPesanWIB() {
+    return new Date().toLocaleTimeString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        hour: '2-digit',
+        minute: '2-digit'
+    });
+}
+
+function formatWIB(isoOrTime) {
+    if (!isoOrTime) return '-';
+    const tgl = new Date(isoOrTime);
+    if (Number.isNaN(tgl.getTime())) return String(isoOrTime);
+
+    return tgl.toLocaleString('id-ID', {
+        timeZone: 'Asia/Jakarta',
+        dateStyle: 'medium',
+        timeStyle: 'medium'
+    }) + ' WIB';
+}
+
+/* ==========================================
    SINKRONISASI DATA SUPABASE (D1 - D5)
    ========================================== */
 async function seedInitialDataIfEmpty() {
@@ -40,7 +73,8 @@ async function seedInitialDataIfEmpty() {
 
         const stokRows = INITIAL_MENUS.map(m => ({
             id_menu: m.id,
-            jumlah_stok: m.stok || 0
+            jumlah_stok: m.stok || 0,
+            waktu_update: getJamWIB()
         }));
         await supabaseClient.from('d5_stok').upsert(stokRows);
     }
@@ -75,51 +109,56 @@ async function fetchAllSupabaseData() {
             promo: promoRes.error,
             order: orderRes.error
         });
-        return;
     }
 
     const stokMap = new Map((stokRes.data || []).map(s => [s.id_menu, s.jumlah_stok]));
 
-    cacheMenus = (menuRes.data || []).map(m => {
-        const jumlahStok = stokMap.get(m.id_menu) ?? 0;
-        return {
-            id: m.id_menu,
-            nama: m.nama_menu,
-            kategori: m.kategori,
-            deskripsi: m.deskripsi || '',
-            harga: m.harga_menu,
-            stok: jumlahStok,
-            tersedia: m.tersedia && jumlahStok > 0,
-            favorit: Boolean(m.favorit),
-            img: m.img || 'https://via.placeholder.com/150'
-        };
-    });
+    if (menuRes.data) {
+        cacheMenus = menuRes.data.map(m => {
+            const jumlahStok = stokMap.get(m.id_menu) ?? 0;
+            return {
+                id: m.id_menu,
+                nama: m.nama_menu,
+                kategori: m.kategori,
+                deskripsi: m.deskripsi || '',
+                harga: m.harga_menu,
+                stok: jumlahStok,
+                tersedia: m.tersedia && jumlahStok > 0,
+                favorit: Boolean(m.favorit),
+                img: m.img || 'https://via.placeholder.com/150'
+            };
+        });
+    }
 
-    cachePromos = (promoRes.data || [])
-        .filter(p => p.aktif !== false)
-        .map(p => ({
-            kode: p.kode_promo,
-            nama: p.nama_promo || p.kode_promo,
-            tipe: p.jenis_diskon || 'Nominal',
-            nilai: p.nilai_diskon,
-            minBelanja: p.min_belanja || 0,
-            status: p.aktif ? 'Aktif' : 'Nonaktif'
-        }));
+    if (promoRes.data) {
+        cachePromos = promoRes.data
+            .filter(p => p.aktif !== false)
+            .map(p => ({
+                kode: p.kode_promo,
+                nama: p.nama_promo || p.kode_promo,
+                tipe: p.jenis_diskon || 'Nominal',
+                nilai: p.nilai_diskon,
+                minBelanja: p.min_belanja || 0,
+                status: p.aktif ? 'Aktif' : 'Nonaktif'
+            }));
+    }
 
-    cacheOrders = (orderRes.data || []).map(o => ({
-        id: o.id_pesanan,
-        pelanggan: o.pelanggan,
-        layanan: o.layanan,
-        items: Array.isArray(o.items) ? o.items : [],
-        subtotal: o.subtotal || 0,
-        diskon: o.diskon || 0,
-        pajak: o.pajak || 0,
-        biayaAntar: o.biaya_antar || 0,
-        totalBayar: o.total_bayar || 0,
-        statusPesanan: o.status_pesanan || 'Menunggu Bayar',
-        waktuPesan: o.waktu_pesan || 'Baru saja',
-        kokiNote: o.koki_note || ''
-    })).reverse();
+    if (orderRes.data) {
+        cacheOrders = orderRes.data.map(o => ({
+            id: o.id_pesanan,
+            pelanggan: o.pelanggan,
+            layanan: o.layanan,
+            items: Array.isArray(o.items) ? o.items : [],
+            subtotal: o.subtotal || 0,
+            diskon: o.diskon || 0,
+            pajak: o.pajak || 0,
+            biayaAntar: o.biaya_antar || 0,
+            totalBayar: o.total_bayar || 0,
+            statusPesanan: o.status_pesanan || 'Menunggu Bayar',
+            waktuPesan: o.waktu_pesan || 'Baru saja',
+            kokiNote: o.koki_note || ''
+        })).reverse();
+    }
 }
 
 async function initSystem() {
@@ -316,11 +355,11 @@ function renderCustomerView() {
     <nav class="bg-slate-900 text-white px-3 sm:px-4 py-2.5 text-xs flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 sticky top-0 z-50">
         <div class="flex flex-wrap items-center gap-2 sm:gap-4 min-w-0 flex-1">
             <div class="flex items-center gap-2 min-w-0">
-            <i class="fa-solid fa-utensils text-orange-500 text-sm shrink-0"></i>
-            <span class="font-bold truncate max-w-[180px] sm:max-w-none">Halo, ${currentLoggedInUser.nama} (Pelanggan)</span>
-        </div>
-        <button onclick="setCustomerNav('pesanan')" class="bg-orange-600 hover:bg-orange-700 text-white px-2.5 sm:px-3 py-1 rounded-lg font-bold transition-all whitespace-nowrap shrink-0">
-            <i class="fa-solid fa-clock-rotate-left mr-1"></i> Riwayat & Status Pesanan (${myOrders.length})
+                <i class="fa-solid fa-utensils text-orange-500 text-sm shrink-0"></i>
+                <span class="font-bold truncate max-w-[180px] sm:max-w-none">Halo, ${currentLoggedInUser.nama} (Pelanggan)</span>
+            </div>
+            <button onclick="setCustomerNav('pesanan')" class="bg-orange-600 hover:bg-orange-700 text-white px-2.5 sm:px-3 py-1 rounded-lg font-bold transition-all whitespace-nowrap shrink-0">
+                <i class="fa-solid fa-clock-rotate-left mr-1"></i> Riwayat & Status Pesanan (${myOrders.length})
             </button>
         </div>
         <button onclick="handleLogout()" class="bg-red-600 hover:bg-red-700 text-white px-2.5 sm:px-3 py-1.5 rounded-lg font-bold transition-all whitespace-nowrap shrink-0">
@@ -486,7 +525,7 @@ function renderCustomerOrderHistory(myOrders) {
                 <div class="flex justify-between items-center pb-3 border-b border-slate-100">
                     <div>
                         <span class="font-black text-sm text-slate-800 font-mono">${order.id}</span>
-                        <div class="text-[11px] text-slate-400">Layanan: ${order.layanan} • Waktu: ${order.waktuPesan}</div>
+                        <div class="text-[11px] text-slate-400">Layanan: ${order.layanan} • Waktu: ${order.waktuPesan} WIB</div>
                     </div>
                     <span class="px-3 py-1 rounded-full text-xs font-bold ${statusColor}">
                         Status: ${order.statusPesanan === 'Menunggu Bayar' ? 'Menunggu Pembayaran ⏳' : order.statusPesanan === 'Diterima' ? 'Dibayar / Diterima Dapur 👨‍🍳' : order.statusPesanan === 'Diproses' ? 'Sedang Dimasak 🔥' : order.statusPesanan === 'Siap' ? 'Siap Saji / Diantar 🚀' : 'Selesai ✅'}
@@ -503,7 +542,6 @@ function renderCustomerOrderHistory(myOrders) {
                     `).join('')}
                 </div>
 
-                <!-- BAGIAN QRIS INTERAKTIF (KLIK QRCODE UNTUK SIMULASI BAYAR) -->
                 <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-center gap-4">
                     <div class="bg-white p-2 rounded-lg border shadow-sm text-center relative group cursor-pointer" onclick="simulatePayment('${order.id}')" title="Klik untuk simulasi Scan & Bayar QRIS">
                         <img src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=SPOR-PAYMENT-${order.id}" class="w-24 h-24 mx-auto mb-1 transition-all group-hover:opacity-75" alt="QRIS">
@@ -786,7 +824,8 @@ async function addNewMenu() {
 
     const { error: errStok } = await supabaseClient.from('d5_stok').insert({
         id_menu: newId,
-        jumlah_stok: stok
+        jumlah_stok: stok,
+        waktu_update: getJamWIB()
     });
 
     if (errStok) {
@@ -883,7 +922,7 @@ async function saveManualStock(menuId) {
 
     const { error: errStok } = await supabaseClient
         .from('d5_stok')
-        .update({ jumlah_stok: val, waktu_update: new Date().toISOString() })
+        .update({ jumlah_stok: val, waktu_update: getJamWIB() })
         .eq('id_menu', menuId);
 
     const { error: errMenu } = await supabaseClient
@@ -910,15 +949,19 @@ async function checkoutOrder() {
         const m = cacheMenus.find(x => x.id === item.id);
         if (m) {
             const sisaStok = Math.max(0, m.stok - item.qty);
-            await supabaseClient
+            const { error: errStok } = await supabaseClient
                 .from('d5_stok')
-                .update({ jumlah_stok: sisaStok, waktu_update: new Date().toISOString() })
+                .update({ jumlah_stok: sisaStok, waktu_update: getJamWIB() })
                 .eq('id_menu', item.id);
 
-            await supabaseClient
+            const { error: errMenu } = await supabaseClient
                 .from('d2_menu')
                 .update({ tersedia: sisaStok > 0 })
                 .eq('id_menu', item.id);
+
+            if (errStok || errMenu) {
+                console.error('Error potong stok:', { menuId: item.id, errStok, errMenu });
+            }
         }
     }
 
@@ -935,7 +978,7 @@ async function checkoutOrder() {
     const totalBayar = taxable + pajak + antar;
 
     const newOrderId = 'ORD-' + Math.floor(1000 + Math.random() * 9000);
-    const waktuSekarang = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const waktuSekarang = getWaktuPesanWIB();
 
     // 3. Simpan ke D3 (d3_pesanan)
     const { error: errOrder } = await supabaseClient.from('d3_pesanan').insert({
@@ -971,7 +1014,8 @@ async function checkoutOrder() {
         id_pesanan: newOrderId,
         metode_bayar: 'QRIS',
         jumlah_bayar: totalBayar,
-        status_bayar: 'Menunggu'
+        status_bayar: 'Menunggu',
+        waktu_bayar: new Date().toISOString()
     });
 
     if (errPay) {
