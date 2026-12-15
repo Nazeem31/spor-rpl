@@ -1372,6 +1372,8 @@ async function checkoutOrder() {
     const { error: errOrder } = await supabaseClient.from('d3_pesanan').insert({
         id_pesanan: newOrderId,
         pelanggan: currentLoggedInUser.nama,
+        no_hp: noHp,
+        alamat_antar: alamatAntar,
         layanan: currentServiceType,
         items: currentCart.map(i => ({
             id: i.id,
