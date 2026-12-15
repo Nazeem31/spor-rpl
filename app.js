@@ -176,23 +176,26 @@ async function seedInitialDataIfEmpty() {
 }
 
 async function fetchAllSupabaseData() {
-    const [menuRes, stokRes, promoRes, orderRes] = await Promise.all([
+    const [menuRes, stokRes, promoRes, orderRes, payRes] = await Promise.all([
         supabaseClient.from('d2_menu').select('*').order('id_menu', { ascending: true }),
         supabaseClient.from('d5_stok').select('*'),
         supabaseClient.from('d2_promo').select('*'),
-        supabaseClient.from('d3_pesanan').select('*')
+        supabaseClient.from('d3_pesanan').select('*'),
+        supabaseClient.from('d4_pembayaran').select('*')
     ]);
 
-    if (menuRes.error || stokRes.error || promoRes.error || orderRes.error) {
+    if (menuRes.error || stokRes.error || promoRes.error || orderRes.error || payRes.error) {
         console.error('Gagal mengambil data dari Supabase:', {
             menu: menuRes.error,
             stok: stokRes.error,
             promo: promoRes.error,
-            order: orderRes.error
+            order: orderRes.error,
+            pay: payRes.error
         });
     }
 
     const stokMap = new Map((stokRes.data || []).map(s => [s.id_menu, Math.max(0, parseInt(s.jumlah_stok, 10) || 0)]));
+    const payMap = new Map((payRes.data || []).map(p => [p.id_pesanan, p.waktu_bayar]));
 
     if (menuRes.data) {
         cacheMenus = menuRes.data.map(m => {
@@ -252,6 +255,7 @@ async function fetchAllSupabaseData() {
                 totalBayar: o.total_bayar || 0,
                 statusPesanan: o.status_pesanan || 'Menunggu Bayar',
                 waktuPesan: o.waktu_pesan || getWaktuPesanWIB(),
+                waktuBayar: payMap.get(o.id_pesanan) || null,
                 createdAtMs: Number.isNaN(createdMs) ? Date.now() : createdMs,
                 kokiNote: cleanNote
             };
@@ -824,7 +828,12 @@ function renderCustomerOrderHistory(myOrders) {
                             ${!isMenunggu ? 'Pembayaran berhasil dikonfirmasi oleh Payment Gateway.' : 'Klik pada gambar QR Code di samping untuk mensimulasikan pemindaian (scan) dan pembayaran sukses dalam batas 15 menit.'}
                         </p>
                         <div class="text-sm font-black text-orange-700 pt-1">Total Tagihan: Rp${(order.totalBayar || 0).toLocaleString('id-ID')}</div>
-                    </div>
+                            ${order.waktuBayar && !isMenunggu ? `
+                            <div class="text-[11px] text-emerald-700 font-semibold">
+                                Waktu Bayar: ${escapeHTML(formatWIB(order.waktuBayar))}
+                            </div>
+                        ` : ''}
+                        </div>
                 </div>
                 ` : ''}
 
