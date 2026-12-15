@@ -779,8 +779,8 @@ async function addNewMenu() {
     });
 
     if (errMenu) {
-        console.error('Error tambah menu:', errMenu);
-        alert("Gagal menyimpan menu!");
+        console.error('Error tambah menu D2:', errMenu);
+        alert("Gagal menyimpan menu ke database!");
         return;
     }
 
@@ -878,14 +878,6 @@ function updateCartQty(menuId, delta) {
     renderView();
 }
 
-const waktuWIB = new Date().toLocaleTimeString('en-GB', {
-  timeZone: 'Asia/Jakarta',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false
-});
-
 async function saveManualStock(menuId) {
     const val = parseInt(document.getElementById(`input-stok-${menuId}`).value) || 0;
 
@@ -917,10 +909,11 @@ async function checkoutOrder() {
     for (let item of currentCart) {
         const m = cacheMenus.find(x => x.id === item.id);
         if (m) {
-            const { error: errStok } = await supabaseClient
-            .from('d5_stok')
-            .update({ jumlah_stok: val, waktu_update: waktuWIB })
-            .eq('id_menu', menuId);
+            const sisaStok = Math.max(0, m.stok - item.qty);
+            await supabaseClient
+                .from('d5_stok')
+                .update({ jumlah_stok: sisaStok, waktu_update: new Date().toISOString() })
+                .eq('id_menu', item.id);
 
             await supabaseClient
                 .from('d2_menu')
@@ -978,8 +971,7 @@ async function checkoutOrder() {
         id_pesanan: newOrderId,
         metode_bayar: 'QRIS',
         jumlah_bayar: totalBayar,
-        status_bayar: 'Menunggu',
-        waktu_bayar: new Date().toISOString()
+        status_bayar: 'Menunggu'
     });
 
     if (errPay) {
@@ -1011,19 +1003,6 @@ async function updateOrderStatus(id, status) {
 
     await fetchAllSupabaseData();
     renderView();
-}
-
-// 1. Tempel fungsi ini di area helper/fungsi umum di app.js
-function formatWIB(isoString) {
-  if (!isoString) return '-';
-  const tgl = new Date(isoString);
-  if (Number.isNaN(tgl.getTime())) return isoString;
-
-  return tgl.toLocaleString('id-ID', {
-    timeZone: 'Asia/Jakarta',
-    dateStyle: 'medium',
-    timeStyle: 'medium'
-  }) + ' WIB';
 }
 
 window.onload = initSystem;
