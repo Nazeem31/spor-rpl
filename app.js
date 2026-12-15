@@ -1442,4 +1442,73 @@ async function updateOrderStatus(id, status) {
     renderView();
 }
 
+/*update waktu batas pembayaran*/
+let orderCountdownInterval = null;
+
+function startOrderCountdown() {
+    if (orderCountdownInterval) {
+        clearInterval(orderCountdownInterval);
+        orderCountdownInterval = null;
+    }
+
+    const hasPendingOrder =
+        currentLoggedInUser &&
+        currentLoggedInUser.role === 'Pelanggan' &&
+        currentCustomerNav === 'pesanan' &&
+        cacheOrders.some(
+            o => o.pelanggan === currentLoggedInUser.nama && o.statusPesanan === 'Menunggu Bayar'
+        );
+
+    if (!hasPendingOrder) return;
+
+    orderCountdownInterval = setInterval(async () => {
+        if (
+            !currentLoggedInUser ||
+            currentLoggedInUser.role !== 'Pelanggan' ||
+            currentCustomerNav !== 'pesanan'
+        ) {
+            clearInterval(orderCountdownInterval);
+            orderCountdownInterval = null;
+            return;
+        }
+
+        const now = Date.now();
+        const adaYangHabis = cacheOrders.some(
+            o =>
+                o.pelanggan === currentLoggedInUser.nama &&
+                o.statusPesanan === 'Menunggu Bayar' &&
+                (now - o.createdAtMs) >= PAYMENT_TIMEOUT_MS
+        );
+
+        if (adaYangHabis) {
+            await expireOverdueOrders();
+            renderView();
+            return;
+        }
+
+        renderView();
+    }, 1000);
+}
+
+function renderView() {
+    const container = document.getElementById('app-content');
+    if (!container) return;
+
+    if (!currentLoggedInUser) {
+        container.innerHTML = renderAuthView();
+        startOrderCountdown();
+        return;
+    }
+
+    if (currentLoggedInUser.role === 'Pelanggan') {
+        container.innerHTML = renderCustomerView();
+    } else if (currentLoggedInUser.role === 'Dapur') {
+        container.innerHTML = renderKitchenView();
+    } else if (currentLoggedInUser.role === 'Manajer') {
+        container.innerHTML = renderManagerView();
+    }
+
+    startOrderCountdown();
+}
+
 window.onload = initSystem;
