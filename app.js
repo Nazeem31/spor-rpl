@@ -313,17 +313,17 @@ function renderCustomerView() {
     const totalItemCount = currentCart.reduce((sum, item) => sum + item.qty, 0);
 
     return `
-    <nav class="bg-slate-900 text-white px-4 py-2.5 text-xs flex justify-between items-center border-b border-slate-800 sticky top-0 z-50">
-        <div class="flex items-center gap-4">
-            <div class="flex items-center gap-2">
-                <i class="fa-solid fa-utensils text-orange-500 text-sm"></i>
-                <span class="font-bold">Halo, ${currentLoggedInUser.nama} (Pelanggan)</span>
-            </div>
-            <button onclick="setCustomerNav('pesanan')" class="bg-orange-600 hover:bg-orange-700 text-white px-3 py-1 rounded-lg font-bold transition-all">
-                <i class="fa-solid fa-clock-rotate-left mr-1"></i> Riwayat & Status Pesanan (${myOrders.length})
+    <nav class="bg-slate-900 text-white px-3 sm:px-4 py-2.5 text-xs flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 sticky top-0 z-50">
+        <div class="flex flex-wrap items-center gap-2 sm:gap-4 min-w-0 flex-1">
+            <div class="flex items-center gap-2 min-w-0">
+            <i class="fa-solid fa-utensils text-orange-500 text-sm shrink-0"></i>
+            <span class="font-bold truncate max-w-[180px] sm:max-w-none">Halo, ${currentLoggedInUser.nama} (Pelanggan)</span>
+        </div>
+        <button onclick="setCustomerNav('pesanan')" class="bg-orange-600 hover:bg-orange-700 text-white px-2.5 sm:px-3 py-1 rounded-lg font-bold transition-all whitespace-nowrap shrink-0">
+            <i class="fa-solid fa-clock-rotate-left mr-1"></i> Riwayat & Status Pesanan (${myOrders.length})
             </button>
         </div>
-        <button onclick="handleLogout()" class="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-lg font-bold transition-all">
+        <button onclick="handleLogout()" class="bg-red-600 hover:bg-red-700 text-white px-2.5 sm:px-3 py-1.5 rounded-lg font-bold transition-all whitespace-nowrap shrink-0">
             <i class="fa-solid fa-right-from-bracket mr-1"></i> Keluar
         </button>
     </nav>
