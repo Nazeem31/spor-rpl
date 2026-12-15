@@ -125,7 +125,7 @@ async function fetchAllSupabaseData() {
 async function initSystem() {
     const container = document.getElementById('app-content');
     if (container) {
-        container.innerHTML = `<div class="min-h-screen flex items-center justify-center text-xs font-bold text-slate-500">Menghubungkan ke Database Supabase...</div>`;
+        container.innerHTML = `<div class="min-h-screen flex items-center justify-center text-xs font-bold text-slate-500">Menghubungkan ke Website...</div>`;
     }
 
     await seedInitialDataIfEmpty();
@@ -270,8 +270,8 @@ async function handleRegister() {
     });
 
     if (error) {
-        console.error('Error register D1:', error);
-        alert("Gagal mendaftarkan akun ke database!");
+        console.error('Error register:', error);
+        alert("Gagal mendaftarkan akun!");
         return;
     }
 
@@ -559,12 +559,12 @@ async function simulatePayment(orderId) {
         .eq('id_pesanan', orderId);
 
     if (errOrd || errPay) {
-        console.error('Error update pembayaran D3/D4:', errOrd || errPay);
-        alert("Gagal memperbarui pembayaran di database!");
+        console.error('Error update pembayaran :', errOrd || errPay);
+        alert("Gagal memperbarui pembayaran!");
         return;
     }
 
-    alert(`🎉 Pembayaran untuk pesanan #${orderId} BERHASIL!\nData transaksi telah diperbarui di database (D3 & D4).`);
+    alert(`🎉 Pembayaran untuk pesanan #${orderId} BERHASIL!`);
     await fetchAllSupabaseData();
     renderView();
 }
@@ -779,8 +779,8 @@ async function addNewMenu() {
     });
 
     if (errMenu) {
-        console.error('Error tambah menu D2:', errMenu);
-        alert("Gagal menyimpan menu ke database!");
+        console.error('Error tambah menu:', errMenu);
+        alert("Gagal menyimpan menu!");
         return;
     }
 
@@ -803,8 +803,8 @@ async function deleteMenu(menuId) {
 
     const { error } = await supabaseClient.from('d2_menu').delete().eq('id_menu', menuId);
     if (error) {
-        console.error('Error hapus menu D2:', error);
-        alert("Gagal menghapus menu dari database!");
+        console.error('Error hapus menu:', error);
+        alert("Gagal menghapus menu!");
         return;
     }
 
@@ -831,8 +831,8 @@ async function addNewPromo() {
     });
 
     if (error) {
-        console.error('Error tambah promo D2:', error);
-        alert("Gagal menambahkan promo ke database!");
+        console.error('Error tambah promo:', error);
+        alert("Gagal menambahkan promo!");
         return;
     }
 
@@ -892,8 +892,8 @@ async function saveManualStock(menuId) {
         .eq('id_menu', menuId);
 
     if (errStok || errMenu) {
-        console.error('Error update stok D5:', errStok || errMenu);
-        alert("Gagal memperbarui stok di database!");
+        console.error('Error update stok:', errStok || errMenu);
+        alert("Gagal memperbarui stok!");
         return;
     }
 
@@ -959,8 +959,8 @@ async function checkoutOrder() {
     });
 
     if (errOrder) {
-        console.error('Error simpan pesanan D3:', errOrder);
-        alert("Gagal membuat pesanan di database!");
+        console.error('Error simpan pesanan:', errOrder);
+        alert("Gagal membuat pesanan!");
         return;
     }
 
@@ -996,8 +996,8 @@ async function updateOrderStatus(id, status) {
         .eq('id_pesanan', id);
 
     if (error) {
-        console.error('Error update status D3:', error);
-        alert("Gagal memperbarui status pesanan di database!");
+        console.error('Error update status pesanan:', error);
+        alert("Gagal memperbarui status pesanan!");
         return;
     }
 
