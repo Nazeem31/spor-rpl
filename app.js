@@ -978,7 +978,8 @@ async function checkoutOrder() {
         id_pesanan: newOrderId,
         metode_bayar: 'QRIS',
         jumlah_bayar: totalBayar,
-        status_bayar: 'Menunggu'
+        status_bayar: 'Menunggu',
+        waktu_bayar: new Date().toISOString()
     });
 
     if (errPay) {
@@ -1010,6 +1011,19 @@ async function updateOrderStatus(id, status) {
 
     await fetchAllSupabaseData();
     renderView();
+}
+
+// 1. Tempel fungsi ini di area helper/fungsi umum di app.js
+function formatWIB(isoString) {
+  if (!isoString) return '-';
+  const tgl = new Date(isoString);
+  if (Number.isNaN(tgl.getTime())) return isoString;
+
+  return tgl.toLocaleString('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    dateStyle: 'medium',
+    timeStyle: 'medium'
+  }) + ' WIB';
 }
 
 window.onload = initSystem;
