@@ -17,6 +17,8 @@ let selectedPromo = null;
 let authMode = 'login';
 let reportPeriod = 'all'; // 'all' | 'today' | '7d' | '30d'
 let editingMenuId = null;
+let isCheckingOut = false;
+let orderCountdownInterval = null;
 
 // State Cache dari Database Supabase
 let cacheMenus = [];
@@ -61,6 +63,24 @@ function getWaktuPesanWIB() {
     });
 }
 
+function getIsoWIB() {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Jakarta',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+    }).formatToParts(now);
+
+    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    const ms = String(now.getMilliseconds()).padStart(3, '0');
+    return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}:${map.second}.${ms}+07:00`;
+}
+
 function formatWIB(isoOrTime) {
     if (!isoOrTime) return '-';
     const tgl = new Date(isoOrTime);
@@ -91,6 +111,23 @@ function formatPromoLabel(p) {
         ? `Diskon ${nilai}%`
         : `Potongan Rp${nilai.toLocaleString('id-ID')}`;
     return `${escapeHTML(p.kode)} • ${reward} (Min. Rp${(p.minBelanja || 0).toLocaleString('id-ID')})`;
+}
+
+function parseOrderItems(rawItems) {
+    if (Array.isArray(rawItems)) {
+        return rawItems.filter(i => i && (parseInt(i.qty, 10) || 0) > 0);
+    }
+    if (typeof rawItems === 'string') {
+        try {
+            const parsed = JSON.parse(rawItems);
+            return Array.isArray(parsed)
+                ? parsed.filter(i => i && (parseInt(i.qty, 10) || 0) > 0)
+                : [];
+        } catch (_) {
+            return [];
+        }
+    }
+    return [];
 }
 
 /* ==========================================
@@ -207,7 +244,7 @@ async function fetchAllSupabaseData() {
                 noHp: o.no_hp || o.telepon || meta.noHp || '-',
                 alamatAntar: o.alamat_antar || o.alamat || meta.alamatAntar || '',
                 layanan: o.layanan,
-                items: Array.isArray(o.items) ? o.items : [],
+                items: parseOrderItems(o.items),
                 subtotal: o.subtotal || 0,
                 diskon: o.diskon || 0,
                 pajak: o.pajak || 0,
@@ -297,12 +334,58 @@ async function initSystem() {
     renderView();
 }
 
+function startOrderCountdown() {
+    if (orderCountdownInterval) {
+        clearInterval(orderCountdownInterval);
+        orderCountdownInterval = null;
+    }
+
+    const hasPendingOrder =
+        currentLoggedInUser &&
+        currentLoggedInUser.role === 'Pelanggan' &&
+        currentCustomerNav === 'pesanan' &&
+        cacheOrders.some(
+            o => o.pelanggan === currentLoggedInUser.nama && o.statusPesanan === 'Menunggu Bayar'
+        );
+
+    if (!hasPendingOrder) return;
+
+    orderCountdownInterval = setInterval(async () => {
+        if (
+            !currentLoggedInUser ||
+            currentLoggedInUser.role !== 'Pelanggan' ||
+            currentCustomerNav !== 'pesanan'
+        ) {
+            clearInterval(orderCountdownInterval);
+            orderCountdownInterval = null;
+            return;
+        }
+
+        const now = Date.now();
+        const adaYangHabis = cacheOrders.some(
+            o =>
+                o.pelanggan === currentLoggedInUser.nama &&
+                o.statusPesanan === 'Menunggu Bayar' &&
+                (now - o.createdAtMs) >= PAYMENT_TIMEOUT_MS
+        );
+
+        if (adaYangHabis) {
+            await expireOverdueOrders();
+            renderView();
+            return;
+        }
+
+        renderView();
+    }, 1000);
+}
+
 function renderView() {
     const container = document.getElementById('app-content');
     if (!container) return;
 
     if (!currentLoggedInUser) {
         container.innerHTML = renderAuthView();
+        startOrderCountdown();
         return;
     }
 
@@ -313,6 +396,8 @@ function renderView() {
     } else if (currentLoggedInUser.role === 'Manajer') {
         container.innerHTML = renderManagerView();
     }
+
+    startOrderCountdown();
 }
 
 /* ==========================================
@@ -632,8 +717,8 @@ function renderCustomerView() {
                     <div class="text-[11px] text-slate-400">Total Pembayaran</div>
                     <div class="text-xl font-black text-orange-700">Rp${totalBayar.toLocaleString('id-ID')}</div>
                 </div>
-                <button onclick="checkoutOrder()" class="bg-orange-700 hover:bg-orange-800 text-white font-bold px-5 py-3 rounded-xl text-xs shadow-md transition-all flex items-center gap-2">
-                    <span>Checkout</span> <i class="fa-solid fa-arrow-right"></i>
+                <button onclick="checkoutOrder()" ${isCheckingOut ? 'disabled' : ''} class="bg-orange-700 hover:bg-orange-800 disabled:opacity-50 text-white font-bold px-5 py-3 rounded-xl text-xs shadow-md transition-all flex items-center gap-2">
+                    <span>${isCheckingOut ? 'Memproses...' : 'Checkout'}</span> <i class="fa-solid fa-arrow-right"></i>
                 </button>
             </div>
         </div>
@@ -709,7 +794,9 @@ function renderCustomerOrderHistory(myOrders) {
 
                 <div class="space-y-2 text-xs">
                     <div class="font-bold text-slate-700">Daftar Menu Pesanan:</div>
-                    ${order.items.map(i => `
+                    ${order.items.length === 0 ? `
+                        <div class="text-slate-400 italic">Tidak ada item menu tercatat.</div>
+                    ` : order.items.map(i => `
                         <div class="flex justify-between text-slate-600">
                             <span>• ${i.qty}x ${escapeHTML(i.nama)}</span>
                             <span class="font-semibold">Rp${((i.harga || 0) * i.qty).toLocaleString('id-ID')}</span>
@@ -817,7 +904,7 @@ async function simulatePayment(orderId) {
 
     const { error: errPay } = await supabaseClient
         .from('d4_pembayaran')
-        .update({ status_bayar: 'Berhasil', waktu_bayar: new Date().toISOString() })
+        .update({ status_bayar: 'Berhasil', waktu_bayar: getIsoWIB() })
         .eq('id_pesanan', orderId);
 
     if (errOrd || errPay) {
@@ -835,7 +922,6 @@ async function simulatePayment(orderId) {
    2. KITCHEN DISPLAY SYSTEM MODULE (KDS)
    ========================================== */
 function renderKitchenView() {
-    // Hanya pesanan yang sudah dibayar (bukan 'Menunggu Bayar' atau 'Dibatalkan')
     const paidOrders = cacheOrders.filter(
         o => o.statusPesanan !== 'Menunggu Bayar' && o.statusPesanan !== 'Dibatalkan'
     );
@@ -1310,7 +1396,13 @@ async function saveManualStock(menuId) {
 }
 
 async function checkoutOrder() {
-    if (currentCart.length === 0) { alert("Keranjang kosong!"); return; }
+    if (isCheckingOut) return;
+
+    const validItems = currentCart.filter(i => i && (parseInt(i.qty, 10) || 0) > 0);
+    if (validItems.length === 0) {
+        alert("Keranjang kosong!");
+        return;
+    }
 
     const hpEl = document.getElementById('checkout-hp');
     const alamatEl = document.getElementById('checkout-alamat');
@@ -1327,95 +1419,102 @@ async function checkoutOrder() {
         return;
     }
 
-    sessionStorage.setItem('SPOR_CUSTOMER_HP', noHp);
-    if (currentServiceType === 'Antar') {
-        sessionStorage.setItem('SPOR_CUSTOMER_ALAMAT', alamatAntar);
-    }
+    isCheckingOut = true;
+    renderView();
 
-    // 1. Update stok di D5 & D2 (tidak pernah negatif)
-    for (const item of currentCart) {
-        const m = cacheMenus.find(x => x.id === item.id);
-        if (m) {
-            const stokAman = Math.max(0, m.stok);
-            const sisaStok = Math.max(0, stokAman - item.qty);
-            const { error: errStok } = await supabaseClient
-                .from('d5_stok')
-                .update({ jumlah_stok: sisaStok, waktu_update: getJamWIB() })
-                .eq('id_menu', item.id);
+    try {
+        sessionStorage.setItem('SPOR_CUSTOMER_HP', noHp);
+        if (currentServiceType === 'Antar') {
+            sessionStorage.setItem('SPOR_CUSTOMER_ALAMAT', alamatAntar);
+        }
 
-            const { error: errMenu } = await supabaseClient
-                .from('d2_menu')
-                .update({ tersedia: sisaStok > 0 })
-                .eq('id_menu', item.id);
+        // 1. Update stok di D5 & D2 (tidak pernah negatif)
+        for (const item of validItems) {
+            const m = cacheMenus.find(x => x.id === item.id);
+            if (m) {
+                const stokAman = Math.max(0, m.stok);
+                const sisaStok = Math.max(0, stokAman - item.qty);
+                const { error: errStok } = await supabaseClient
+                    .from('d5_stok')
+                    .update({ jumlah_stok: sisaStok, waktu_update: getJamWIB() })
+                    .eq('id_menu', item.id);
 
-            if (errStok || errMenu) {
-                console.error('Error potong stok:', { menuId: item.id, errStok, errMenu });
+                const { error: errMenu } = await supabaseClient
+                    .from('d2_menu')
+                    .update({ tersedia: sisaStok > 0 })
+                    .eq('id_menu', item.id);
+
+                if (errStok || errMenu) {
+                    console.error('Error potong stok:', { menuId: item.id, errStok, errMenu });
+                }
             }
         }
+
+        // 2. Hitung rincian transaksi
+        const subtotal = validItems.reduce((sum, i) => sum + ((i.harga || 0) * i.qty), 0);
+        const diskon = calculateDiscountAmount(selectedPromo, subtotal);
+
+        const taxable = Math.max(0, subtotal - diskon);
+        const pajak = Math.round(taxable * 0.10);
+        const antar = currentServiceType === 'Antar' ? 10000 : 0;
+        const totalBayar = taxable + pajak + antar;
+
+        const newOrderId = 'ORD-' + Math.floor(1000 + Math.random() * 9000);
+        const waktuSekarang = getWaktuPesanWIB();
+        const createdAtMs = Date.now();
+        const metaTag = `[META:${JSON.stringify({ noHp, alamatAntar, createdAt: createdAtMs })}]`;
+
+        // 3. Simpan ke D3 (d3_pesanan)
+        const { error: errOrder } = await supabaseClient.from('d3_pesanan').insert({
+            id_pesanan: newOrderId,
+            pelanggan: currentLoggedInUser.nama,
+            no_hp: noHp,
+            alamat_antar: alamatAntar,
+            layanan: currentServiceType,
+            items: validItems.map(i => ({
+                id: i.id,
+                nama: i.nama,
+                harga: i.harga,
+                qty: i.qty
+            })),
+            subtotal: subtotal,
+            diskon: diskon,
+            pajak: pajak,
+            biaya_antar: antar,
+            total_bayar: totalBayar,
+            status_pesanan: 'Menunggu Bayar',
+            waktu_pesan: waktuSekarang,
+            koki_note: `Menunggu pembayaran QRIS dalam 15 menit. ${metaTag}`
+        });
+
+        if (errOrder) {
+            console.error('Error simpan pesanan:', errOrder);
+            alert("Gagal membuat pesanan!");
+            return;
+        }
+
+        // 4. Simpan ke D4 (d4_pembayaran)
+        const newPayId = 'PAY-' + Math.floor(1000 + Math.random() * 9000);
+        const { error: errPay } = await supabaseClient.from('d4_pembayaran').insert({
+            id_pembayaran: newPayId,
+            id_pesanan: newOrderId,
+            metode_bayar: 'QRIS',
+            jumlah_bayar: totalBayar,
+            status_bayar: 'Menunggu',
+            waktu_bayar: getIsoWIB()
+        });
+
+        if (errPay) {
+            console.error('Error simpan pembayaran D4:', errPay);
+        }
+
+        currentCart = [];
+        currentCustomerNav = 'pesanan';
+        await fetchAllSupabaseData();
+        renderView();
+    } finally {
+        isCheckingOut = false;
     }
-
-    // 2. Hitung rincian transaksi
-    const subtotal = currentCart.reduce((sum, i) => sum + ((i.harga || 0) * i.qty), 0);
-    const diskon = calculateDiscountAmount(selectedPromo, subtotal);
-
-    const taxable = Math.max(0, subtotal - diskon);
-    const pajak = Math.round(taxable * 0.10);
-    const antar = currentServiceType === 'Antar' ? 10000 : 0;
-    const totalBayar = taxable + pajak + antar;
-
-    const newOrderId = 'ORD-' + Math.floor(1000 + Math.random() * 9000);
-    const waktuSekarang = getWaktuPesanWIB();
-    const createdAtMs = Date.now();
-    const metaTag = `[META:${JSON.stringify({ noHp, alamatAntar, createdAt: createdAtMs })}]`;
-
-    // 3. Simpan ke D3 (d3_pesanan)
-    const { error: errOrder } = await supabaseClient.from('d3_pesanan').insert({
-        id_pesanan: newOrderId,
-        pelanggan: currentLoggedInUser.nama,
-        no_hp: noHp,
-        alamat_antar: alamatAntar,
-        layanan: currentServiceType,
-        items: currentCart.map(i => ({
-            id: i.id,
-            nama: i.nama,
-            harga: i.harga,
-            qty: i.qty
-        })),
-        subtotal: subtotal,
-        diskon: diskon,
-        pajak: pajak,
-        biaya_antar: antar,
-        total_bayar: totalBayar,
-        status_pesanan: 'Menunggu Bayar',
-        waktu_pesan: waktuSekarang,
-        koki_note: `Menunggu pembayaran QRIS dalam 15 menit. ${metaTag}`
-    });
-
-    if (errOrder) {
-        console.error('Error simpan pesanan:', errOrder);
-        alert("Gagal membuat pesanan!");
-        return;
-    }
-
-    // 4. Simpan ke D4 (d4_pembayaran)
-    const newPayId = 'PAY-' + Math.floor(1000 + Math.random() * 9000);
-    const { error: errPay } = await supabaseClient.from('d4_pembayaran').insert({
-        id_pembayaran: newPayId,
-        id_pesanan: newOrderId,
-        metode_bayar: 'QRIS',
-        jumlah_bayar: totalBayar,
-        status_bayar: 'Menunggu',
-        waktu_bayar: new Date().toISOString()
-    });
-
-    if (errPay) {
-        console.error('Error simpan pembayaran D4:', errPay);
-    }
-
-    currentCart = [];
-    currentCustomerNav = 'pesanan';
-    await fetchAllSupabaseData();
-    renderView();
 }
 
 async function updateOrderStatus(id, status) {
@@ -1442,75 +1541,6 @@ async function updateOrderStatus(id, status) {
 
     await fetchAllSupabaseData();
     renderView();
-}
-
-/*update waktu batas pembayaran*/
-let orderCountdownInterval = null;
-
-function startOrderCountdown() {
-    if (orderCountdownInterval) {
-        clearInterval(orderCountdownInterval);
-        orderCountdownInterval = null;
-    }
-
-    const hasPendingOrder =
-        currentLoggedInUser &&
-        currentLoggedInUser.role === 'Pelanggan' &&
-        currentCustomerNav === 'pesanan' &&
-        cacheOrders.some(
-            o => o.pelanggan === currentLoggedInUser.nama && o.statusPesanan === 'Menunggu Bayar'
-        );
-
-    if (!hasPendingOrder) return;
-
-    orderCountdownInterval = setInterval(async () => {
-        if (
-            !currentLoggedInUser ||
-            currentLoggedInUser.role !== 'Pelanggan' ||
-            currentCustomerNav !== 'pesanan'
-        ) {
-            clearInterval(orderCountdownInterval);
-            orderCountdownInterval = null;
-            return;
-        }
-
-        const now = Date.now();
-        const adaYangHabis = cacheOrders.some(
-            o =>
-                o.pelanggan === currentLoggedInUser.nama &&
-                o.statusPesanan === 'Menunggu Bayar' &&
-                (now - o.createdAtMs) >= PAYMENT_TIMEOUT_MS
-        );
-
-        if (adaYangHabis) {
-            await expireOverdueOrders();
-            renderView();
-            return;
-        }
-
-        renderView();
-    }, 1000);
-}
-
-function renderView() {
-    const container = document.getElementById('app-content');
-    if (!container) return;
-
-    if (!currentLoggedInUser) {
-        container.innerHTML = renderAuthView();
-        startOrderCountdown();
-        return;
-    }
-
-    if (currentLoggedInUser.role === 'Pelanggan') {
-        container.innerHTML = renderCustomerView();
-    } else if (currentLoggedInUser.role === 'Dapur') {
-        container.innerHTML = renderKitchenView();
-    } else if (currentLoggedInUser.role === 'Manajer') {
-        container.innerHTML = renderManagerView();
-    }
-
-    startOrderCountdown();
 }
 
 window.onload = initSystem;
