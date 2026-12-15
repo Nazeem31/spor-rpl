@@ -38,6 +38,10 @@ function escapeHTML(str) {
         .replace(/'/g, '&#39;');
 }
 
+function isSha256Hex(str) {
+    return /^[a-f0-9]{64}$/i.test(String(str || '').trim());
+}
+
 async function hashPassword(plainText) {
     const msgBuffer = new TextEncoder().encode(String(plainText));
     const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
@@ -63,28 +67,18 @@ function getWaktuPesanWIB() {
     });
 }
 
-function getIsoWIB() {
-    const now = new Date();
-    const parts = new Intl.DateTimeFormat('sv-SE', {
-        timeZone: 'Asia/Jakarta',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false
-    }).formatToParts(now);
-
-    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
-    const ms = String(now.getMilliseconds()).padStart(3, '0');
-    return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}:${map.second}.${ms}+07:00`;
+function getTodayDateWIB() {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' }); // YYYY-MM-DD
 }
 
 function formatWIB(isoOrTime) {
     if (!isoOrTime) return '-';
-    const tgl = new Date(isoOrTime);
-    if (Number.isNaN(tgl.getTime())) return String(isoOrTime);
+    const str = String(isoOrTime).trim();
+    if (/^\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(str)) {
+        return str.split('.')[0] + ' WIB';
+    }
+    const tgl = new Date(str);
+    if (Number.isNaN(tgl.getTime())) return str;
 
     return tgl.toLocaleString('id-ID', {
         timeZone: 'Asia/Jakarta',
@@ -93,24 +87,56 @@ function formatWIB(isoOrTime) {
     }) + ' WIB';
 }
 
+function parsePromoMeta(rawName, fallbackCode) {
+    const str = String(rawName || fallbackCode || '');
+    const match = str.match(/\[PMETA:(\{.*?\})\]/);
+    let meta = {};
+    if (match) {
+        try { meta = JSON.parse(match[1]); } catch (_) { meta = {}; }
+    }
+    const cleanName = str.replace(/\s*\[PMETA:\{.*?\}\]/, '').trim() || fallbackCode;
+    return {
+        cleanName,
+        mulai: meta.mulai || '',
+        berakhir: meta.berakhir || '',
+        maxDiskon: Math.max(0, parseInt(meta.maxDiskon, 10) || 0)
+    };
+}
+
+function isPromoValidToday(promo) {
+    if (!promo || promo.status === 'Nonaktif') return false;
+    const today = getTodayDateWIB();
+    if (promo.mulai && today < promo.mulai) return false;
+    if (promo.berakhir && today > promo.berakhir) return false;
+    return true;
+}
+
 function calculateDiscountAmount(promo, subtotal) {
-    if (!promo || subtotal <= 0 || subtotal < (promo.minBelanja || 0)) {
+    if (!promo || !isPromoValidToday(promo) || subtotal <= 0 || subtotal < (promo.minBelanja || 0)) {
         return 0;
     }
     const nilai = Number(promo.nilai) || 0;
     if (promo.tipe === 'Persen') {
         const pct = Math.max(0, Math.min(100, nilai));
-        return Math.min(subtotal, Math.round(subtotal * (pct / 100)));
+        let disc = Math.round(subtotal * (pct / 100));
+        if (promo.maxDiskon > 0) {
+            disc = Math.min(disc, promo.maxDiskon);
+        }
+        return Math.min(subtotal, disc);
     }
     return Math.min(subtotal, Math.max(0, nilai));
 }
 
 function formatPromoLabel(p) {
     const nilai = Number(p.nilai) || 0;
+    const maxText = (p.tipe === 'Persen' && p.maxDiskon > 0)
+        ? ` (Maks. Rp${p.maxDiskon.toLocaleString('id-ID')})`
+        : '';
     const reward = p.tipe === 'Persen'
-        ? `Diskon ${nilai}%`
+        ? `Diskon ${nilai}%${maxText}`
         : `Potongan Rp${nilai.toLocaleString('id-ID')}`;
-    return `${escapeHTML(p.kode)} • ${reward} (Min. Rp${(p.minBelanja || 0).toLocaleString('id-ID')})`;
+    const periodeText = p.berakhir ? ` • s.d. ${escapeHTML(p.berakhir)}` : '';
+    return `${escapeHTML(p.kode)} • ${reward} (Min. Rp${(p.minBelanja || 0).toLocaleString('id-ID')})${periodeText}`;
 }
 
 function parseOrderItems(rawItems) {
@@ -217,14 +243,20 @@ async function fetchAllSupabaseData() {
     if (promoRes.data) {
         cachePromos = promoRes.data
             .filter(p => p.aktif !== false)
-            .map(p => ({
-                kode: p.kode_promo,
-                nama: p.nama_promo || p.kode_promo,
-                tipe: p.jenis_diskon || 'Nominal',
-                nilai: p.nilai_diskon,
-                minBelanja: p.min_belanja || 0,
-                status: p.aktif ? 'Aktif' : 'Nonaktif'
-            }));
+            .map(p => {
+                const pMeta = parsePromoMeta(p.nama_promo, p.kode_promo);
+                return {
+                    kode: p.kode_promo,
+                    nama: pMeta.cleanName,
+                    tipe: p.jenis_diskon || 'Nominal',
+                    nilai: p.nilai_diskon,
+                    minBelanja: p.min_belanja || 0,
+                    mulai: p.tgl_mulai || p.berlaku_mulai || pMeta.mulai || '',
+                    berakhir: p.tgl_berakhir || p.berlaku_sampai || pMeta.berakhir || '',
+                    maxDiskon: Math.max(0, parseInt(p.maks_diskon || p.max_diskon, 10) || pMeta.maxDiskon || 0),
+                    status: p.aktif ? 'Aktif' : 'Nonaktif'
+                };
+            });
     }
 
     if (orderRes.data) {
@@ -243,6 +275,7 @@ async function fetchAllSupabaseData() {
 
             return {
                 id: o.id_pesanan,
+                idPengguna: o.id_pengguna || meta.idPengguna || null,
                 pelanggan: o.pelanggan,
                 noHp: o.no_hp || o.telepon || meta.noHp || '-',
                 alamatAntar: o.alamat_antar || o.alamat || meta.alamatAntar || '',
@@ -297,9 +330,13 @@ async function expireOverdueOrders() {
 
     for (const ord of expiredOrders) {
         const noteBatal = 'Dibatalkan otomatis karena batas waktu pembayaran 15 menit telah habis.';
+        const metaTag = ord.idPengguna || ord.noHp !== '-' || ord.alamatAntar
+            ? ` [META:${JSON.stringify({ idPengguna: ord.idPengguna, noHp: ord.noHp, alamatAntar: ord.alamatAntar, createdAt: ord.createdAtMs })}]`
+            : '';
+
         await supabaseClient
             .from('d3_pesanan')
-            .update({ status_pesanan: 'Dibatalkan', koki_note: noteBatal })
+            .update({ status_pesanan: 'Dibatalkan', koki_note: noteBatal + metaTag })
             .eq('id_pesanan', ord.id);
 
         await supabaseClient
@@ -311,6 +348,16 @@ async function expireOverdueOrders() {
         ord.statusPesanan = 'Dibatalkan';
         ord.kokiNote = noteBatal;
     }
+}
+
+function getCustomerOrders() {
+    if (!currentLoggedInUser) return [];
+    return cacheOrders.filter(o => {
+        if (o.idPengguna) {
+            return o.idPengguna === currentLoggedInUser.id;
+        }
+        return o.pelanggan === currentLoggedInUser.nama;
+    });
 }
 
 async function initSystem() {
@@ -331,8 +378,9 @@ async function initSystem() {
         }
     }
 
-    if (cachePromos.length > 0 && !selectedPromo) {
-        selectedPromo = cachePromos[0];
+    const activeValidPromos = cachePromos.filter(isPromoValidToday);
+    if (activeValidPromos.length > 0 && !selectedPromo) {
+        selectedPromo = activeValidPromos[0];
     }
 
     renderView();
@@ -348,9 +396,7 @@ function startOrderCountdown() {
         currentLoggedInUser &&
         currentLoggedInUser.role === 'Pelanggan' &&
         currentCustomerNav === 'pesanan' &&
-        cacheOrders.some(
-            o => o.pelanggan === currentLoggedInUser.nama && o.statusPesanan === 'Menunggu Bayar'
-        );
+        getCustomerOrders().some(o => o.statusPesanan === 'Menunggu Bayar');
 
     if (!hasPendingOrder) return;
 
@@ -366,11 +412,8 @@ function startOrderCountdown() {
         }
 
         const now = Date.now();
-        const adaYangHabis = cacheOrders.some(
-            o =>
-                o.pelanggan === currentLoggedInUser.nama &&
-                o.statusPesanan === 'Menunggu Bayar' &&
-                (now - o.createdAtMs) >= PAYMENT_TIMEOUT_MS
+        const adaYangHabis = getCustomerOrders().some(
+            o => o.statusPesanan === 'Menunggu Bayar' && (now - o.createdAtMs) >= PAYMENT_TIMEOUT_MS
         );
 
         if (adaYangHabis) {
@@ -454,6 +497,12 @@ async function handleLogin() {
         return;
     }
 
+    // Tolak input yang menyerupai nilai hash mentah (64 karakter hex)
+    if (isSha256Hex(pass)) {
+        alert("Masukkan password asli Anda, bukan nilai hash!");
+        return;
+    }
+
     const hashedPass = await hashPassword(pass);
 
     const { data, error } = await supabaseClient
@@ -468,8 +517,29 @@ async function handleLogin() {
         return;
     }
 
-    const isValidPass = data && (data.password_hash === hashedPass || data.password_hash === pass);
-    if (!data || !isValidPass) {
+    if (!data) {
+        alert("Email atau password salah!");
+        return;
+    }
+
+    const dbHash = String(data.password_hash || '').trim();
+    const isHashedInDb = isSha256Hex(dbHash);
+    let isValidPass = false;
+
+    if (isHashedInDb) {
+        isValidPass = (dbHash.toLowerCase() === hashedPass.toLowerCase());
+    } else {
+        // Akun lama yang belum di-hash di DB: cocokkan password asli lalu migrasikan ke SHA-256
+        isValidPass = (dbHash === pass);
+        if (isValidPass) {
+            await supabaseClient
+                .from('d1_pengguna')
+                .update({ password_hash: hashedPass })
+                .eq('id_pengguna', data.id_pengguna);
+        }
+    }
+
+    if (!isValidPass) {
         alert("Email atau password salah!");
         return;
     }
@@ -488,8 +558,9 @@ async function handleLogin() {
     sessionStorage.setItem('SPOR_LOGGED_USER', JSON.stringify(currentLoggedInUser));
 
     await fetchAllSupabaseData();
-    if (cachePromos.length > 0 && !selectedPromo) {
-        selectedPromo = cachePromos[0];
+    const activeValidPromos = cachePromos.filter(isPromoValidToday);
+    if (activeValidPromos.length > 0 && !selectedPromo) {
+        selectedPromo = activeValidPromos[0];
     }
     renderView();
 }
@@ -506,6 +577,11 @@ async function handleRegister() {
 
     if (pass.length < 8) {
         alert("Password minimal harus 8 karakter!");
+        return;
+    }
+
+    if (isSha256Hex(pass)) {
+        alert("Gunakan password biasa, bukan string hash!");
         return;
     }
 
@@ -555,12 +631,15 @@ function handleLogout() {
    ========================================== */
 function renderCustomerView() {
     const menus = cacheMenus;
-    const promos = cachePromos;
-    const orders = cacheOrders;
-    const myOrders = orders.filter(o => o.pelanggan === currentLoggedInUser.nama);
+    const validPromos = cachePromos.filter(isPromoValidToday);
+    const myOrders = getCustomerOrders();
 
     if (currentCustomerNav === 'pesanan') {
         return renderCustomerOrderHistory(myOrders);
+    }
+
+    if (selectedPromo && !isPromoValidToday(selectedPromo)) {
+        selectedPromo = null;
     }
 
     const subtotal = currentCart.reduce((sum, item) => sum + (item.harga * item.qty), 0);
@@ -572,8 +651,10 @@ function renderCustomerView() {
     const totalBayar = taxable + pajak + biayaAntar;
     const totalItemCount = currentCart.reduce((sum, item) => sum + item.qty, 0);
 
-    const savedHp = sessionStorage.getItem('SPOR_CUSTOMER_HP') || '';
-    const savedAlamat = sessionStorage.getItem('SPOR_CUSTOMER_ALAMAT') || '';
+    const hpKey = `SPOR_CUSTOMER_HP_${currentLoggedInUser.id}`;
+    const alamatKey = `SPOR_CUSTOMER_ALAMAT_${currentLoggedInUser.id}`;
+    const savedHp = sessionStorage.getItem(hpKey) || '';
+    const savedAlamat = sessionStorage.getItem(alamatKey) || '';
 
     return `
     <nav class="bg-slate-900 text-white px-3 sm:px-4 py-2.5 text-xs flex flex-wrap justify-between items-center gap-2 border-b border-slate-800 sticky top-0 z-50">
@@ -680,7 +761,7 @@ function renderCustomerView() {
                 <label class="text-xs font-bold text-slate-700">Kode Promo:</label>
                 <select id="select-promo" onchange="applySelectedPromo()" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium">
                     <option value="">-- Pilih Promo Tersedia --</option>
-                    ${promos.map(p => `
+                    ${validPromos.map(p => `
                         <option value="${escapeHTML(p.kode)}" ${selectedPromo && selectedPromo.kode === p.kode ? 'selected' : ''}>
                             ${formatPromoLabel(p)}
                         </option>
@@ -732,7 +813,7 @@ function renderCustomerView() {
 
 function applySelectedPromo() {
     const kode = document.getElementById('select-promo').value;
-    selectedPromo = cachePromos.find(p => p.kode === kode) || null;
+    selectedPromo = cachePromos.find(p => p.kode === kode && isPromoValidToday(p)) || null;
     renderView();
 }
 
@@ -828,12 +909,12 @@ function renderCustomerOrderHistory(myOrders) {
                             ${!isMenunggu ? 'Pembayaran berhasil dikonfirmasi oleh Payment Gateway.' : 'Klik pada gambar QR Code di samping untuk mensimulasikan pemindaian (scan) dan pembayaran sukses dalam batas 15 menit.'}
                         </p>
                         <div class="text-sm font-black text-orange-700 pt-1">Total Tagihan: Rp${(order.totalBayar || 0).toLocaleString('id-ID')}</div>
-                            ${order.waktuBayar && !isMenunggu ? `
+                        ${order.waktuBayar && !isMenunggu ? `
                             <div class="text-[11px] text-emerald-700 font-semibold">
                                 Waktu Bayar: ${escapeHTML(formatWIB(order.waktuBayar))}
                             </div>
                         ` : ''}
-                        </div>
+                    </div>
                 </div>
                 ` : ''}
 
@@ -848,7 +929,7 @@ function renderCustomerOrderHistory(myOrders) {
 }
 
 async function cancelOrder(orderId) {
-    const order = cacheOrders.find(o => o.id === orderId);
+    const order = getCustomerOrders().find(o => o.id === orderId);
     if (!order) return;
 
     if (order.statusPesanan !== 'Menunggu Bayar') {
@@ -859,9 +940,11 @@ async function cancelOrder(orderId) {
     if (!confirm(`Batalkan pesanan ${orderId}?`)) return;
 
     const noteBatal = 'Pesanan dibatalkan oleh pelanggan sebelum pembayaran.';
+    const metaTag = ` [META:${JSON.stringify({ idPengguna: order.idPengguna || currentLoggedInUser.id, noHp: order.noHp, alamatAntar: order.alamatAntar, createdAt: order.createdAtMs })}]`;
+
     const { error } = await supabaseClient
         .from('d3_pesanan')
-        .update({ status_pesanan: 'Dibatalkan', koki_note: noteBatal })
+        .update({ status_pesanan: 'Dibatalkan', koki_note: noteBatal + metaTag })
         .eq('id_pesanan', orderId);
 
     if (error) {
@@ -883,7 +966,7 @@ async function cancelOrder(orderId) {
 // FUNGSI SIMULASI KLIK / SCAN QRIS PEMBAYARAN BERHASIL (UPDATE D3 & D4)
 async function simulatePayment(orderId) {
     await expireOverdueOrders();
-    const order = cacheOrders.find(o => o.id === orderId);
+    const order = getCustomerOrders().find(o => o.id === orderId);
     if (!order) return;
 
     if (order.statusPesanan === 'Dibatalkan') {
@@ -905,15 +988,16 @@ async function simulatePayment(orderId) {
     }
 
     const newNote = 'Pembayaran QRIS Berhasil! Pesanan diteruskan ke Dapur.';
+    const metaTag = ` [META:${JSON.stringify({ idPengguna: order.idPengguna || currentLoggedInUser.id, noHp: order.noHp, alamatAntar: order.alamatAntar, createdAt: order.createdAtMs })}]`;
 
     const { error: errOrd } = await supabaseClient
         .from('d3_pesanan')
-        .update({ status_pesanan: 'Diterima', koki_note: newNote })
+        .update({ status_pesanan: 'Diterima', koki_note: newNote + metaTag })
         .eq('id_pesanan', orderId);
 
     const { error: errPay } = await supabaseClient
         .from('d4_pembayaran')
-        .update({ status_bayar: 'Berhasil', waktu_bayar: getIsoWIB() })
+        .update({ status_bayar: 'Berhasil', waktu_bayar: getJamWIB() })
         .eq('id_pesanan', orderId);
 
     if (errOrd || errPay) {
@@ -1016,6 +1100,29 @@ function getFilteredPaidOrders() {
     return paid.filter(o => (now - o.createdAtMs) <= days * dayMs);
 }
 
+function getSoldMenuSummary(orders) {
+    const summaryMap = new Map();
+    for (const ord of orders) {
+        for (const item of (ord.items || [])) {
+            const key = item.id || item.nama;
+            const qty = Math.max(0, parseInt(item.qty, 10) || 0);
+            const harga = Math.max(0, parseInt(item.harga, 10) || 0);
+            if (qty <= 0) continue;
+
+            const existing = summaryMap.get(key) || {
+                id: item.id || '-',
+                nama: item.nama || 'Menu',
+                qtyTerjual: 0,
+                totalOmzet: 0
+            };
+            existing.qtyTerjual += qty;
+            existing.totalOmzet += harga * qty;
+            summaryMap.set(key, existing);
+        }
+    }
+    return Array.from(summaryMap.values()).sort((a, b) => b.qtyTerjual - a.qtyTerjual);
+}
+
 function setReportPeriod(period) {
     reportPeriod = period;
     renderView();
@@ -1025,6 +1132,7 @@ function renderManagerView() {
     const menus = cacheMenus;
     const promos = cachePromos;
     const orders = getFilteredPaidOrders();
+    const soldMenus = getSoldMenuSummary(orders);
 
     const totalPenjualanKotor = orders.reduce((sum, o) => sum + (o.totalBayar || 0), 0);
     const jumlahTransaksi = orders.length;
@@ -1070,6 +1178,39 @@ function renderManagerView() {
                 <div class="text-[11px] text-slate-400 font-medium">Total Pajak Restoran (10%)</div>
                 <div class="text-xl font-black text-slate-800">Rp${totalPajak.toLocaleString('id-ID')}</div>
             </div>
+        </div>
+
+        <div class="bg-white p-5 rounded-2xl border shadow-sm space-y-3">
+            <div class="flex justify-between items-center">
+                <h3 class="font-bold text-sm text-slate-800"><i class="fa-solid fa-ranking-star text-orange-600 mr-1"></i> Rekap Menu Terjual (Pesanan Lunas)</h3>
+                <span class="text-xs text-slate-500">${soldMenus.length} Jenis Menu Terjual</span>
+            </div>
+            ${soldMenus.length === 0 ? `
+                <div class="text-xs text-slate-400 py-3">Belum ada data penjualan menu pada periode ini.</div>
+            ` : `
+                <div class="overflow-x-auto">
+                    <table class="w-full text-xs text-left">
+                        <thead class="bg-slate-50 text-slate-500 uppercase text-[10px] border-b">
+                            <tr>
+                                <th class="p-2.5">No</th>
+                                <th class="p-2.5">Nama Menu</th>
+                                <th class="p-2.5 text-center">Jumlah Terjual</th>
+                                <th class="p-2.5 text-right">Total Penjualan Menu</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y">
+                            ${soldMenus.map((sm, idx) => `
+                                <tr class="hover:bg-slate-50">
+                                    <td class="p-2.5 font-mono text-slate-400">${idx + 1}</td>
+                                    <td class="p-2.5 font-bold text-slate-800">${escapeHTML(sm.nama)}</td>
+                                    <td class="p-2.5 text-center font-bold text-orange-700">${sm.qtyTerjual} Porsi</td>
+                                    <td class="p-2.5 text-right font-semibold text-slate-800">Rp${sm.totalOmzet.toLocaleString('id-ID')}</td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `}
         </div>
 
         <div class="bg-white p-5 rounded-2xl border shadow-sm space-y-4">
@@ -1167,21 +1308,41 @@ function renderManagerView() {
                         <option value="Persen">Persen (%)</option>
                     </select>
                     <input type="number" id="input-nilai-promo" min="1" placeholder="Nominal (Rp) atau Persen (%)" class="w-full bg-white border rounded px-2.5 py-1.5">
+                    <input type="number" id="input-max-promo" min="0" placeholder="Maksimal Diskon Rp (opsional)" class="w-full bg-white border rounded px-2.5 py-1.5">
                     <input type="number" id="input-min-promo" min="0" placeholder="Min. Belanja (Rp)" class="w-full bg-white border rounded px-2.5 py-1.5">
+                    <div class="grid grid-cols-2 gap-1.5">
+                        <div>
+                            <label class="text-[10px] text-slate-500 block">Berlaku Mulai:</label>
+                            <input type="date" id="input-mulai-promo" class="w-full bg-white border rounded px-2 py-1 text-[11px]">
+                        </div>
+                        <div>
+                            <label class="text-[10px] text-slate-500 block">Berlaku Sampai:</label>
+                            <input type="date" id="input-berakhir-promo" class="w-full bg-white border rounded px-2 py-1 text-[11px]">
+                        </div>
+                    </div>
                     <button onclick="addNewPromo()" class="w-full bg-orange-600 text-white font-bold py-2 rounded shadow-sm">Tambah Promo</button>
                 </div>
                 <div class="space-y-2 max-h-48 overflow-y-auto">
-                    ${promos.map(p => `
+                    ${promos.map(p => {
+                        const isValid = isPromoValidToday(p);
+                        return `
                         <div class="p-2.5 border rounded-xl bg-white flex justify-between items-center text-xs">
                             <div>
-                                <span class="font-mono font-bold text-orange-700">${escapeHTML(p.kode)}</span>
-                                <div class="text-[10px] text-slate-400">
-                                    ${p.tipe === 'Persen' ? `Diskon ${p.nilai}%` : `Potongan Rp${(p.nilai || 0).toLocaleString('id-ID')}`} • Min Rp${(p.minBelanja || 0).toLocaleString('id-ID')}
+                                <div class="flex items-center gap-1.5">
+                                    <span class="font-mono font-bold text-orange-700">${escapeHTML(p.kode)}</span>
+                                    ${!isValid ? '<span class="bg-rose-100 text-rose-700 text-[9px] px-1.5 py-0.5 rounded font-bold">Kedaluwarsa / Belum Aktif</span>' : ''}
                                 </div>
+                                <div class="text-[10px] text-slate-400">
+                                    ${p.tipe === 'Persen' ? `Diskon ${p.nilai}%${p.maxDiskon > 0 ? ` (Maks Rp${p.maxDiskon.toLocaleString('id-ID')})` : ''}` : `Potongan Rp${(p.nilai || 0).toLocaleString('id-ID')}`} • Min Rp${(p.minBelanja || 0).toLocaleString('id-ID')}
+                                </div>
+                                ${(p.mulai || p.berakhir) ? `
+                                    <div class="text-[10px] text-slate-400">Periode: ${escapeHTML(p.mulai || '-')} s.d. ${escapeHTML(p.berakhir || '-')}</div>
+                                ` : ''}
                             </div>
                             <button onclick="deletePromo('${escapeHTML(p.kode)}')" class="text-red-500 font-bold p-1"><i class="fa-solid fa-trash"></i></button>
                         </div>
-                    `).join('')}
+                        `;
+                    }).join('')}
                 </div>
             </div>
         </div>
@@ -1312,15 +1473,21 @@ async function addNewPromo() {
     const kode = document.getElementById('input-kode-promo').value.trim().toUpperCase();
     const tipe = document.getElementById('input-tipe-promo').value || 'Nominal';
     const nilai = parseInt(document.getElementById('input-nilai-promo').value, 10) || 0;
+    const maxDiskon = Math.max(0, parseInt(document.getElementById('input-max-promo').value, 10) || 0);
     const minBelanja = Math.max(0, parseInt(document.getElementById('input-min-promo').value, 10) || 0);
+    const mulai = document.getElementById('input-mulai-promo').value || '';
+    const berakhir = document.getElementById('input-berakhir-promo').value || '';
 
     if (!kode || nilai <= 0) { alert("Isi data promo dengan benar!"); return; }
     if (tipe === 'Persen' && nilai > 100) { alert("Diskon persen maksimal 100%!"); return; }
+    if (mulai && berakhir && berakhir < mulai) { alert("Tanggal berakhir tidak boleh lebih awal dari tanggal mulai!"); return; }
     if (cachePromos.some(p => p.kode === kode)) { alert("Kode promo sudah ada!"); return; }
+
+    const promoMeta = `[PMETA:${JSON.stringify({ mulai, berakhir, maxDiskon })}]`;
 
     const { error } = await supabaseClient.from('d2_promo').insert({
         kode_promo: kode,
-        nama_promo: kode,
+        nama_promo: `${kode} ${promoMeta}`,
         jenis_diskon: tipe,
         nilai_diskon: nilai,
         min_belanja: minBelanja,
@@ -1428,20 +1595,37 @@ async function checkoutOrder() {
         return;
     }
 
+    if (selectedPromo && !isPromoValidToday(selectedPromo)) {
+        alert("Promo yang dipilih sudah tidak berlaku. Silakan pilih promo lain.");
+        selectedPromo = null;
+        renderView();
+        return;
+    }
+
     isCheckingOut = true;
     renderView();
 
+    const deductedItems = [];
+
     try {
-        sessionStorage.setItem('SPOR_CUSTOMER_HP', noHp);
+        sessionStorage.setItem(`SPOR_CUSTOMER_HP_${currentLoggedInUser.id}`, noHp);
         if (currentServiceType === 'Antar') {
-            sessionStorage.setItem('SPOR_CUSTOMER_ALAMAT', alamatAntar);
+            sessionStorage.setItem(`SPOR_CUSTOMER_ALAMAT_${currentLoggedInUser.id}`, alamatAntar);
         }
 
-        // 1. Update stok di D5 & D2 (tidak pernah negatif)
+        // 1. Update stok di D5 & D2 dan catat item yang berhasil dikurangi untuk rollback jika insert pesanan gagal
         for (const item of validItems) {
             const m = cacheMenus.find(x => x.id === item.id);
             if (m) {
                 const stokAman = Math.max(0, m.stok);
+                if (stokAman < item.qty) {
+                    await restoreStockForItems(deductedItems);
+                    alert(`Stok untuk "${m.nama}" tidak mencukupi (sisa: ${stokAman}).`);
+                    await fetchAllSupabaseData();
+                    renderView();
+                    return;
+                }
+
                 const sisaStok = Math.max(0, stokAman - item.qty);
                 const { error: errStok } = await supabaseClient
                     .from('d5_stok')
@@ -1455,7 +1639,16 @@ async function checkoutOrder() {
 
                 if (errStok || errMenu) {
                     console.error('Error potong stok:', { menuId: item.id, errStok, errMenu });
+                    await restoreStockForItems(deductedItems);
+                    alert("Gagal memperbarui stok menu. Pesanan dibatalkan.");
+                    await fetchAllSupabaseData();
+                    renderView();
+                    return;
                 }
+
+                m.stok = sisaStok;
+                m.tersedia = sisaStok > 0;
+                deductedItems.push({ id: item.id, qty: item.qty });
             }
         }
 
@@ -1471,7 +1664,7 @@ async function checkoutOrder() {
         const newOrderId = 'ORD-' + Math.floor(1000 + Math.random() * 9000);
         const waktuSekarang = getWaktuPesanWIB();
         const createdAtMs = Date.now();
-        const metaTag = `[META:${JSON.stringify({ noHp, alamatAntar, createdAt: createdAtMs })}]`;
+        const metaTag = `[META:${JSON.stringify({ idPengguna: currentLoggedInUser.id, noHp, alamatAntar, createdAt: createdAtMs })}]`;
 
         // 3. Simpan ke D3 (d3_pesanan)
         const { error: errOrder } = await supabaseClient.from('d3_pesanan').insert({
@@ -1498,7 +1691,10 @@ async function checkoutOrder() {
 
         if (errOrder) {
             console.error('Error simpan pesanan:', errOrder);
-            alert("Gagal membuat pesanan!");
+            await restoreStockForItems(deductedItems);
+            alert("Gagal membuat pesanan! Stok telah dikembalikan.");
+            await fetchAllSupabaseData();
+            renderView();
             return;
         }
 
@@ -1510,7 +1706,7 @@ async function checkoutOrder() {
             metode_bayar: 'QRIS',
             jumlah_bayar: totalBayar,
             status_bayar: 'Menunggu',
-            waktu_bayar: getIsoWIB()
+            waktu_bayar: getJamWIB()
         });
 
         if (errPay) {
@@ -1534,7 +1730,7 @@ async function updateOrderStatus(id, status) {
 
     const existing = cacheOrders.find(o => o.id === id);
     const metaTag = existing
-        ? ` [META:${JSON.stringify({ noHp: existing.noHp, alamatAntar: existing.alamatAntar, createdAt: existing.createdAtMs })}]`
+        ? ` [META:${JSON.stringify({ idPengguna: existing.idPengguna, noHp: existing.noHp, alamatAntar: existing.alamatAntar, createdAt: existing.createdAtMs })}]`
         : '';
 
     const { error } = await supabaseClient
