@@ -878,6 +878,14 @@ function updateCartQty(menuId, delta) {
     renderView();
 }
 
+const waktuWIB = new Date().toLocaleTimeString('en-GB', {
+  timeZone: 'Asia/Jakarta',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false
+});
+
 async function saveManualStock(menuId) {
     const val = parseInt(document.getElementById(`input-stok-${menuId}`).value) || 0;
 
@@ -909,11 +917,10 @@ async function checkoutOrder() {
     for (let item of currentCart) {
         const m = cacheMenus.find(x => x.id === item.id);
         if (m) {
-            const sisaStok = Math.max(0, m.stok - item.qty);
-            await supabaseClient
-                .from('d5_stok')
-                .update({ jumlah_stok: sisaStok, waktu_update: new Date().toISOString() })
-                .eq('id_menu', item.id);
+            const { error: errStok } = await supabaseClient
+            .from('d5_stok')
+            .update({ jumlah_stok: val, waktu_update: waktuWIB })
+            .eq('id_menu', menuId);
 
             await supabaseClient
                 .from('d2_menu')
