@@ -19,6 +19,7 @@ let reportPeriod = 'all'; // 'all' | 'today' | '7d' | '30d'
 let editingMenuId = null;
 let isCheckingOut = false;
 let orderCountdownInterval = null;
+let liveSyncInterval = null;
 
 // State Cache dari Database Supabase
 let cacheMenus = [];
@@ -384,6 +385,7 @@ async function initSystem() {
     }
 
     renderView();
+    startLiveSync();
 }
 
 function startOrderCountdown() {
@@ -424,6 +426,31 @@ function startOrderCountdown() {
 
         renderView();
     }, 1000);
+}
+
+function startLiveSync() {
+    if (liveSyncInterval) {
+        clearInterval(liveSyncInterval);
+        liveSyncInterval = null;
+    }
+
+    if (!currentLoggedInUser) return;
+
+    liveSyncInterval = setInterval(async () => {
+        if (!currentLoggedInUser) {
+            clearInterval(liveSyncInterval);
+            liveSyncInterval = null;
+            return;
+        }
+
+        // Hindari menimpa tampilan saat Manajer sedang mengedit form menu
+        if (currentLoggedInUser.role === 'Manajer' && editingMenuId) {
+            return;
+        }
+
+        await fetchAllSupabaseData();
+        renderView();
+    }, 5000);
 }
 
 function renderView() {
@@ -563,6 +590,7 @@ async function handleLogin() {
         selectedPromo = activeValidPromos[0];
     }
     renderView();
+    startLiveSync();
 }
 
 async function handleRegister() {
@@ -620,6 +648,10 @@ async function handleRegister() {
 }
 
 function handleLogout() {
+    if (liveSyncInterval) {
+        clearInterval(liveSyncInterval);
+        liveSyncInterval = null;
+    }
     currentLoggedInUser = null;
     currentCart = [];
     sessionStorage.removeItem('SPOR_LOGGED_USER');
